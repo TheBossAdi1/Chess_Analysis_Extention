@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Chess Clock Review",
-  "version": "0.8.5",
-  "description": "Free Stockfish game review drawn into chess.com's own sidebar \u2014 and it tells you WHEN you blunder.",
+  "version": "0.2.0",
+  "description": "Free Stockfish game review drawn into chess.com's own sidebar — and it tells you WHEN you blunder.",
   "permissions": [
     "storage",
     "offscreen"

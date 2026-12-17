@@ -1,13 +1,9 @@
-// Content script. Finds finished games on chess.com game pages, feeds them
-// to the local Stockfish engine and dumps the evals to the console.
-//
-// v0.1: there is no on-page UI yet — this is the dump tool that proves the
-// pipeline works: game discovery → PGN → offscreen engine → results back in
-// the tab. The report in the console is what we inspect while building.
+// Content script. Injects the review into chess.com's own sidebar, next to the
+// move list, instead of opening a tab or floating a panel over the board.
 //
 // Division of labour:
-//   content script  → finds the game, stores the session, dumps the evals
-//   offscreen doc   → runs Stockfish (the page CSP forbids wasm-eval here)
+//   content script  → finds the game, injects the UI, colours the moves
+//   offscreen doc   → runs Stockfish (page CSP forbids wasm-eval here)
 //   background      → relays messages between the two
 (() => {
   const TAG = 'chess-clock-review';
@@ -309,94 +305,61 @@
       #ccr-sum .ccr-head { cursor: pointer; user-select: none; }
       #ccr-sum .ccr-fold {
         color: #9c9a97; font-size: 9px; line-height: 1;
-        transition: transform .15s ease.
+        transition: transform .15s ease;
       }
       #ccr-sum.collapsed .ccr-fold { transform: rotate(-90deg); }
 
-      /* Eval bar + graph: the scrubber, same idea as chess.com's review. */
+      /* Live eval bar, same idea as chess.com's review. */
       #ccr-sum .ccr-evalwrap { position: relative; }
       #ccr-sum .ccr-evalbar {
-        position: relative; height: 14px; border-radius: 3px; overflow: hidden.
-        background: #3a3733; border: 1px solid #00000040.
+        position: relative; height: 14px; border-radius: 3px; overflow: hidden;
+        background: #3a3733; border: 1px solid #00000040;
       }
       #ccr-sum .ccr-evalfill {
-        position: absolute; left: 0; top: 0; bottom: 0; width: 50%.
-        background: #e8e6e3; transition: width .18s ease.
+        position: absolute; left: 0; top: 0; bottom: 0; width: 50%;
+        background: #e8e6e3; transition: width .18s ease;
       }
       #ccr-sum .ccr-evaltxt {
-        position: absolute; inset: 0; display: grid; place-items: center.
-        font-size: 9.5px; font-weight: 800; line-height: 1.
-        font-variant-numeric: tabular-nums; pointer-events: none.
+        position: absolute; inset: 0; display: grid; place-items: center;
+        font-size: 9.5px; font-weight: 800; line-height: 1;
+        font-variant-numeric: tabular-nums; pointer-events: none;
       }
       #ccr-sum .ccr-evaltxt b {
-        padding: 1px 5px; border-radius: 3px; color: #f2f0ed.
-        background: #14130fd0; box-shadow: 0 0 0 1px #00000040.
-      }
-      #ccr-sum .ccr-graph {
-        display: block; width: 100%; height: 52px; margin-top: 5px.
-        border-radius: 4px; background: #1c1b19; cursor: pointer; touch-action: none.
-      }
-      #ccr-sum .ccr-tip {
-        position: absolute; top: -2px; transform: translate(-50%, -100%).
-        padding: 2px 6px; border-radius: 4px; background: #14130f.
-        border: 1px solid #3d3a37; color: #e8e6e3; font-size: 10px.
-        white-space: nowrap; opacity: 0; pointer-events: none.
-        transition: opacity .1s; z-index: 5.
-      }
-      #ccr-sum .ccr-tip.on { opacity: 1; }
-
-      /* Current-move inspector: what was played on the position shown, how
-         much it cost, how long it took, and what the engine wanted instead. */
-      #ccr-sum .ccr-inspect {
-        margin-top: 6px; padding: 6px 8px; min-height: 34px.
-        border: 1px solid #3d3a37; border-radius: 5px; background: #2b2926.
-      }
-      #ccr-sum .ccr-inspect-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
-      #ccr-sum .ccr-inspect-move { font-weight: 800; font-size: 11px; color: #f2f0ed; white-space: nowrap; }
-      #ccr-sum .ccr-inspect-cls {
-        display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; flex: none.
-        border-radius: 999px; color: #fff; font-size: 9px; font-weight: 800; white-space: nowrap.
-      }
-      #ccr-sum .ccr-inspect-meta {
-        margin-left: auto; color: #cfcdc9; font-size: 9.5px; text-align: right.
-        font-variant-numeric: tabular-nums; white-space: nowrap.
-      }
-      #ccr-sum .ccr-inspect-sub {
-        margin-top: 3px; color: #9c9a97; font-size: 10px; line-height: 1.35.
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis.
+        padding: 1px 5px; border-radius: 3px; color: #f2f0ed;
+        background: #14130fd0; box-shadow: 0 0 0 1px #00000040;
       }
 
       /* Classification table: two compact columns (good moves left, the
          rest right), White/Black count columns aligned under the W/B head. */
       #ccr-sum .ccr-cls-head {
-        display: flex; align-items: baseline; gap: 8px; margin: 10px 0 4px.
-        padding-bottom: 3px; border-bottom: 1px solid #3d3a37.
-        color: #9c9a97; font-size: 9.5px; text-transform: uppercase; letter-spacing: .4px.
+        display: flex; align-items: baseline; gap: 8px; margin: 10px 0 4px;
+        padding-bottom: 3px; border-bottom: 1px solid #3d3a37;
+        color: #9c9a97; font-size: 9.5px; text-transform: uppercase; letter-spacing: .4px;
       }
       #ccr-sum .ccr-cls-cols { margin-left: auto; display: flex; gap: 9px; flex: none; }
       #ccr-sum .ccr-cls-cols b { width: 16px; text-align: center; font-weight: 700; }
       #ccr-sum .ccr-classes {
         display: grid; grid-auto-flow: column;
         grid-template-rows: repeat(6, auto); grid-template-columns: 1fr 1fr;
-        gap: 1px 14px.
+        gap: 1px 14px;
       }
       #ccr-sum .ccr-cls {
-        display: flex; align-items: center; gap: 5px.
-        padding: 2.5px 0; font-size: 10.5px; min-width: 0.
-        border-bottom: 1px solid #ffffff08.
+        display: flex; align-items: center; gap: 5px;
+        padding: 2.5px 0; font-size: 10.5px; min-width: 0;
+        border-bottom: 1px solid #ffffff08;
       }
       #ccr-sum .ccr-cls i {
-        display: grid; place-items: center; min-width: 16px; height: 13px; padding: 0 2px; flex: none.
-        border-radius: 4px; color: #fff; font-style: normal.
-        font-size: 7.5px; font-weight: 900; letter-spacing: -.04em.
+        display: grid; place-items: center; min-width: 16px; height: 13px; padding: 0 2px; flex: none;
+        border-radius: 4px; color: #fff; font-style: normal;
+        font-size: 7.5px; font-weight: 900; letter-spacing: -.04em;
       }
       #ccr-sum .ccr-cls span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       #ccr-sum .ccr-n {
-        margin-left: auto; flex: none; display: flex; gap: 9px.
+        margin-left: auto; flex: none; display: flex; gap: 9px;
       }
       #ccr-sum .ccr-n b {
-        width: 16px; text-align: center; font-weight: 700.
-        font-variant-numeric: tabular-nums; color: #8b8884.
+        width: 16px; text-align: center; font-weight: 700;
+        font-variant-numeric: tabular-nums; color: #8b8884;
       }
       #ccr-sum .ccr-n b.has { color: #e8e6e3; }
       #ccr-sum .ccr-cls.zero { opacity: .4; }
@@ -405,12 +368,12 @@
 
       /* The per-move dots, appended inside chess.com's own .node elements. */
       .node .ccr-mark {
-        display: inline-flex; align-items: center; justify-content: center.
-        min-width: 13px; height: 13px; padding: 0 1px; margin-left: 4px; border-radius: 999px.
-        font-size: 8px; font-weight: 900; line-height: 1; letter-spacing: -.05em; color: #fff.
-        vertical-align: middle; flex: none.
+        display: inline-flex; align-items: center; justify-content: center;
+        min-width: 13px; height: 13px; padding: 0 1px; margin-left: 4px; border-radius: 999px;
+        font-size: 8px; font-weight: 900; line-height: 1; letter-spacing: -.05em; color: #fff;
+        vertical-align: middle; flex: none;
         box-shadow: 0 1px 2px rgba(0,0,0,.45);
-        pointer-events: none.
+        pointer-events: none;
       }
     `;
     document.head.appendChild(el);
@@ -428,27 +391,26 @@
     labels: null,
     evals: null,
     accuracy: null,
-    times: null,
     depth: 14,
-    cur: 0,
-    showArrow: true,
+    cur: 0,              // ply being shown in the panel (0 = start)
     error: null,
-    pendingPgn: null,
+    pendingPgn: null,    // PGN of the analysis currently in flight
     lastErrorAt: 0,
   };
 
-  const CLASS_ORDER = ['best', 'excellent', 'good', 'book', 'inaccuracy', 'mistake', 'blunder'];
+  const CLASS_ORDER = ['best', 'good', 'inaccuracy', 'mistake', 'blunder'];
 
+  // Same table as classify.js (a content script can't import ES modules).
   const LABELS = {
     best:         { label: 'Best',       sym: '★',  color: '#81b64c' },
-    excellent:    { label: 'Excellent',  sym: '✓',  color: '#81b64c' },
     good:         { label: 'Good',       sym: '+',  color: '#95b776' },
-    book:         { label: 'Book',       sym: '📔',  color: '#d5a47d' },
     inaccuracy:   { label: 'Inaccuracy', sym: '?!', color: '#f7c631' },
     mistake:      { label: 'Mistake',    sym: '?',  color: '#ffa459' },
     blunder:      { label: 'Blunder',    sym: '??', color: '#fa412d' },
   };
 
+  // Accuracy → "Game rating". chess.com's number is engine-based; this is a
+  // monotonic approximation of the same idea, labelled as an estimate.
   const RATING_CURVE = [
     [0, 250], [40, 500], [50, 700], [60, 950], [70, 1250], [75, 1400],
     [80, 1600], [85, 1800], [90, 2050], [95, 2350], [100, 2900],
@@ -514,12 +476,6 @@
     );
   }
 
-  function openingName() {
-    let name = null;
-    for (const m of state.marks || []) if (m && m.opening) name = m.opening;
-    return name;
-  }
-
   /* ------------------------------------------------------------- summary --- */
 
   function ensureSummary() {
@@ -542,12 +498,16 @@
       </div>
       <div class="ccr-body"></div>`;
 
+    // Put it directly above the move list so it reads as part of the panel.
     if (list && list.parentElement) list.parentElement.insertBefore(el, list);
     else host.insertBefore(el, host.firstChild);
 
     return el;
   }
 
+  // Writing textContent/innerHTML with an unchanged value still creates DOM
+  // mutations, and our MutationObserver would then repaint forever. Only write
+  // when the value actually changes.
   function setText(node, value) {
     const next = String(value);
     if (node && node.textContent !== next) node.textContent = next;
@@ -564,14 +524,6 @@
       out[m.cls] = (out[m.cls] || 0) + 1;
     });
     return out;
-  }
-
-  function avgLossOf(color) {
-    const list = (state.marks || [])
-      .filter((m) => m.color === color)
-      .map((m) => Math.max(0, Math.min(100, m.loss || 0)));
-    if (!list.length) return null;
-    return list.reduce((a, b) => a + b, 0) / list.length;
   }
 
   function accuracyOf(color) {
@@ -722,7 +674,7 @@
         dot.className = 'ccr-mark';
         node.appendChild(dot);
       }
-      if (dot.dataset.cls === mark.cls) return;
+      if (dot.dataset.cls === mark.cls) return;   // already correct
       dot.dataset.cls = mark.cls;
       dot.style.background = label.color;
       dot.style.fontSize = label.sym.length > 1 ? '7px' : '9px';
@@ -785,16 +737,8 @@
       state.evals = msg.evals;
       state.accuracy = msg.accuracy;
       if (msg.depth) state.depth = msg.depth;
-      state.cur = msg.marks.length;
+      state.cur = msg.marks.length;      // sit on the final position
       paint();
-
-      console.table(msg.marks.map((m, i) => ({
-        ply: i + 1,
-        cls: m.cls,
-        cpLoss: m.cpLoss,
-        acc: m.acc,
-        san: m.san,
-      })));
     } else if (msg.type === 'analysis-error') {
       state.status = 'error';
       state.error = msg.message;
@@ -809,7 +753,7 @@
   /* -------------------------------------------------------------- monitor --- */
 
   let busy = false;
-  let nullTicks = 0;
+  let nullTicks = 0;   // consecutive ticks where the board gave no PGN yet
 
   function resetState() {
     state.status = 'idle';
@@ -822,6 +766,8 @@
     state.pendingPgn = null;
   }
 
+  // Full clear for a game switch: drop the state and take every piece of our
+  // UI off the page (panel and move-list dots) so nothing lingers.
   function clearReview() {
     resetState();
     const el = document.getElementById('ccr-sum');
@@ -829,6 +775,8 @@
     document.querySelectorAll('.ccr-mark').forEach((d) => d.remove());
   }
 
+  // Works on game pages and on /analysis (where there is no game id in the URL,
+  // so the PGN itself is the identity).
   async function tick() {
     if (!alive()) { clearInterval(timer); return; }
     if (busy) return;
@@ -842,6 +790,9 @@
       const fromBoard = await boardPgn();
       const pgn = fromBoard && fromBoard.pgn;
       if (!pgn) {
+        // Board present but no PGN yet: usually a navigation in flight.
+        // Only clear after two misses in a row, so a slow board load on
+        // the *same* game doesn't cancel a perfectly good analysis.
         if (state.key && ++nullTicks >= 2) { state.key = null; nullTicks = 0; clearReview(); }
         return;
       }
@@ -850,33 +801,38 @@
       const cur = gameId();
       const key = cur ? 'id:' + cur.id : 'pgn:' + stableId(pgn);
 
+      // chess.com is a SPA: another game reuses the tab. Stop the old
+      // analysis and wipe its UI before anything else happens.
       if (state.key !== key) {
         state.key = key;
         clearReview();
       } else if (state.status === 'done') {
-        paint();
+        paint();          // already reviewed; just re-apply after a re-render
         return;
       } else if (state.status === 'error') {
+        // Don't wedge on a failed analysis forever: retry after a pause.
         if (Date.now() - state.lastErrorAt < 20000) return;
         resetState();
       } else if (state.status !== 'idle') {
-        return;
+        return;           // waiting / analyzing: leave it alone
       }
 
       if (!isFinished(pgn)) {
+        // Live or unfinished game: nothing to review, show nothing.
         if (state.marks || state.status !== 'idle') clearReview();
         return;
       }
 
       const payload = await collect();
       if (!payload.pgn) return;
-      if (state.key !== key) return;
+      if (state.key !== key) return;   // navigated away while collecting
       start(payload);
     } finally {
       busy = false;
     }
   }
 
+  // chess.com re-renders the sidebar constantly; re-apply our dots when it does.
   let pending = null;
   new MutationObserver(() => {
     if (pending) return;

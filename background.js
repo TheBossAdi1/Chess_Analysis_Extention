@@ -1,6 +1,5 @@
 // Service worker: owns the offscreen engine document and relays its messages
 // back to the tab that requested the analysis.
-const WEEK = 7 * 24 * 3600 * 1000;
 
 let creating = null;
 
@@ -49,20 +48,8 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     if (tabId == null) return;
     (async () => {
       await ensureOffscreen();
-      await toOffscreen({ type: 'analyze-run', tabId, pgn: msg.pgn, depth: msg.depth || 17 });
+      await toOffscreen({ type: 'analyze-run', tabId, pgn: msg.pgn, depth: msg.depth || 14 });
     })().catch((err) => console.error('[ccr]', err));
-    return;
-  }
-
-  // From the content script: the user switched games — stop the engine
-  // work for the old one instead of letting it run to completion.
-  if (msg.type === 'analyze-cancel') {
-    (async () => {
-      try {
-        if (chrome.offscreen.hasDocument && !(await chrome.offscreen.hasDocument())) return;
-      } catch (_) { /* hasDocument unavailable: try the send anyway */ }
-      await toOffscreen({ type: 'analyze-cancel', pgn: msg.pgn }, 2);
-    })().catch(() => {});
     return;
   }
 
@@ -72,7 +59,6 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     chrome.tabs.sendMessage(msg.tabId, msg).catch(() => {});
     return;
   }
-
 });
 
 // Toolbar icon: bring the on-page report into view. Everything lives in the
@@ -81,16 +67,3 @@ chrome.action.onClicked.addListener(async (tab) => {
   if (!tab || tab.id == null) return;
   chrome.tabs.sendMessage(tab.id, { type: 'focus-panel' }).catch(() => {});
 });
-
-// Drop games older than a week so storage doesn't grow forever.
-async function cleanup() {
-  const all = await chrome.storage.local.get(null);
-  const stale = Object.keys(all).filter(
-    (k) => k.startsWith('game_') && (!all[k].ts || Date.now() - all[k].ts > WEEK)
-  );
-  if (stale.length) await chrome.storage.local.remove(stale);
-}
-
-chrome.runtime.onStartup.addListener(cleanup);
-chrome.runtime.onInstalled.addListener(cleanup);
-cleanup();
