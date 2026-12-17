@@ -1,4 +1,4 @@
-> **Archive · v0.2.0** — Reconstructed from ccr-history/v0.2.0. This is an archive snapshot, not an original release. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
+> **Archive · v0.3.0** — Reconstructed from ccr-history/v0.3.0. This is an archive snapshot, not an original release. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
 
 # Chess Clock Review
 
@@ -26,9 +26,10 @@ accuracy changes under time pressure.
    offscreen document (chess.com's CSP forbids wasm in the page itself).
 3. Classify each of your moves and roll the numbers up into a report drawn
    right above the move list:
-   - the result (winner, final score),
-   - a per-player accuracy ring with an estimated game rating,
-   - an eval bar sitting on the final position,
+   - the result (winner, final score, **opening name**),
+   - a per-player accuracy ring with an estimated game rating and average
+     win-% lost per move,
+   - an eval bar and an interactive eval graph you can click to scrub,
    - a colour dot on every move in the move list,
    - a small table counting each class for White and Black.
 
@@ -38,7 +39,7 @@ accuracy changes under time pressure.
 |---|---|
 | 0.1.0 | End-to-end local analysis: game detection, UCI Stockfish in offscreen doc, eval dump |
 | 0.2.0 | Inline sidebar report: result, accuracy, eval bar, move badges, class table |
-| 0.3.0 | Scoring: logistic win%, strict class ladder, opening-book detection |
+| 0.3.0 | Scoring: logistic win%, strict class ladder, opening-book detection + unit tests |
 | 0.4.0 | Interactive eval graph, navigation sync with chess.com's move list |
 | 0.5.0 | Time angle: think-time buckets, clock verdict, loss under time pressure |
 | 0.6.0 | Robustness: analysis cancel/supersede, stale-result guards, local cache + viewer |
@@ -58,19 +59,19 @@ lib/             chess.js (PGN/FEN parsing)
 page.js          main-world bridge: hands the board PGN to the content script
 offscreen.html   tiny host page for the engine worker
 background.js    service worker: owns the offscreen doc, relays messages
+openings.json    opening book (epd-keyed, ~430 KB)
+tests/           zero-dependency unit tests (node:test)
 ```
 
 ## Status
 
-**v0.2.0** — the report is on the page: result header, accuracy rings with
-estimated game rating, eval bar, a coloured dot in the move list, and the
-class table. Classification is the first pass, a centipawn ladder
-(best / good / inaccuracy / mistake / blunder) that only needs the engine's
-top line at depth 14, so a full game analyses in tens of seconds. Clicking
-the toolbar icon scrolls the sidebar to the report.
+**v0.3.0** — the scoring is now win%-based (lichess logistic), the class
+ladder has 7 entries (best / excellent / good / book / inaccuracy / mistake /
+blunder), and opening-book detection marks theory moves. A test suite
+(`tests/classify.test.mjs`) covers the ladder, book detection, and accuracy
+aggregation. Classification still runs at depth 14 (sf17-d14).
 
-The scoring gets sharper in 0.3.0: win%-based loss (lichess logistic), a
-strict class ladder, and opening-book detection.
+The graph is drawn and clickable; navigation sync and the clock view are next.
 
 ## License
 

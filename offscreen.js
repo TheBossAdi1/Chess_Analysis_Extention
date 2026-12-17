@@ -9,6 +9,14 @@ import { CLASSES, classify, accuracy } from './classify.js';
 
 const send = (msg) => chrome.runtime.sendMessage(msg).catch(() => {});
 
+// Keep the promise: an analysis that starts before the book arrives must
+// wait for it instead of silently grading every move as non-book.
+const openingsReady = fetch('openings.json')
+  .then((r) => r.json())
+  .catch(() => null);
+let openings = null;
+openingsReady.then((o) => { openings = o; });
+
 let busy = false;
 
 chrome.runtime.onMessage.addListener((msg) => {
@@ -42,6 +50,8 @@ async function run({ tabId, pgn, depth = 14 }) {
     return;
   }
 
+  await openingsReady; // `openings` is set by the .then above, before this resolves
+
   const finalDepth = Math.max(1, depth | 0);
 
   // evals[0] is the starting position, evals[i] the position after move i.
@@ -64,7 +74,7 @@ async function run({ tabId, pgn, depth = 14 }) {
   try {
     await pool.map(queue, async (engine, i) => {
       const c = new Chess(fens[i]);
-      const lines = await engine.analyse(fens[i], { depth: finalDepth });
+      const lines = await engine.analyse(fens[i], { depth: finalDepth, multipv: 2 });
       evals[i] = linesToEval(lines, c.turn()) || { win: 50, cp: 0, text: '0.0' };
       done++;
       if (done % 3 === 0 || done === queue.length) {
@@ -75,12 +85,18 @@ async function run({ tabId, pgn, depth = 14 }) {
     pool.dispose();
   }
 
-  // One classify() call per move; `color` is added here because the cards
-  // need per-player counts and classify only sees the engine data.
-  const marks = moves.map((m, i) => Object.assign(classify(moves, evals, i), { color: m.color }));
+  // Classify sequentially: the "miss" rule looks at the previous mark.
+  const marks = [];
+  for (let i = 0; i < moves.length; i++) {
+    const mark = classify(moves, evals, i, openings, marks);
+    mark.san = moves[i].san;
+    mark.color = moves[i].color;
+    mark.uci = moves[i].from + moves[i].to + (moves[i].promotion || '');
+    marks.push(mark);
+  }
 
   const accOf = (color) =>
-    accuracy(marks.filter((m) => m.color === color).map((m) => m.acc));
+    accuracy(marks.filter((_, i) => moves[i].color === color).map((m) => m.acc));
 
   send({
     type: 'analysis-done',
@@ -91,7 +107,12 @@ async function run({ tabId, pgn, depth = 14 }) {
     accuracy: { w: accOf('w'), b: accOf('b') },
     evals: evals.map((e) => {
       if (!e) return null;
-      return { win: e.win, cp: e.cp ?? null, text: e.text, best: e.best || null };
+      const topLine = e.lines && e.lines[0];
+      return {
+        win: e.win, text: e.text, cp: e.cp ?? null, mate: e.mate ?? null,
+        best: e.best || null,
+        pv: e.pv || null,
+      };
     }),
     result: (pgn.match(/\[Result "([^"]*)"\]/) || [])[1] || '*',
     depth: finalDepth,
