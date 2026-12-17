@@ -1,4 +1,4 @@
-> **Archive · v0.4.0** — Reconstructed from ccr-history/v0.4.0. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
+> **Archive · v0.5.0** — Reconstructed from ccr-history/v0.5.0. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
 
 # Chess Clock Review
 
@@ -31,6 +31,8 @@ accuracy changes under time pressure.
      win-% lost per move,
    - an eval bar and an **interactive eval graph** you can click or drag to
      scrub through the game,
+   - the **clock verdict** — average win-% loss and error rate per think-time
+     bucket (<1s, 1–3s, 3–10s, 10–30s, >30s),
    - a colour dot on every move in the move list, with the **current move
      highlighted** in the list,
    - a small table counting each class for White and Black.
@@ -67,13 +69,12 @@ tests/           zero-dependency unit tests (node:test)
 
 ## Status
 
-**v0.4.0** — the eval graph is now interactive: click or drag to scrub
-through the game, the eval bar and move highlight update in sync, and the
-current move in the chess.com move list gets a yellow outline. The graph
-also shows a tooltip with the move number, class, and win-% loss on hover.
-Depth remains 14 (sf17-d14).
+**v0.5.0** — the clock view is live: the report now shows a "Clock verdict"
+section breaking down average win-% loss and blunder/inaccuracy/mistake rate
+by think-time bucket. This is the key differentiator — no other free reviewer
+shows *when* your clock is hurting you. Depth remains 14 (sf17-d14).
 
-The clock view (time buckets, loss under time pressure) is next.
+Robustness features (cancel/supersede, cache, viewer) are next.
 
 ## License
 
