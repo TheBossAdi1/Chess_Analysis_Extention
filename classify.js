@@ -1,21 +1,55 @@
-// Move classification, v2: win%-based loss with lichess logistic, 7-class ladder,
-// and opening-book detection. Still pure logic, no engine dependency.
+// Move classification — a faithful port of WintrChess' `classify`
+// (WintrCat/wintrchess-lib), so the same game grades the same here as on
+// wintrchess.com when both run Stockfish 17 lite at the same depth with
+// 2 MultiPV lines.
+//
+// Order (theirs): forced -> theory -> miss -> win%-loss bands, with the
+// brilliant/critical tests applied only when the band says "best":
+//
+//   best       the engine's top move (or WPL < 1%)
+//   excellent  WPL < 3.5%
+//   okay       WPL < 7%        (labelled "Good" here, chess.com-style)
+//   inaccuracy WPL < 10%
+//   mistake    WPL < 20%
+//   blunder    otherwise
+//
+// Win% loss uses the lichess sigmoid (0.00368208), mate = 100%/0%.
+//
+// Display labels keep chess.com's words where they mean the same thing:
+// critical -> "Great", okay -> "Good", theory -> "Book". "Forced" is kept
+// as its own class, exactly like theirs.
 
 import { Chess } from './lib/chess.js';
 
 export const CLASSES = {
-  best:         { label: 'Best',       sym: '★',  color: '#81b64c' },
-  excellent:    { label: 'Excellent',  sym: '✓',  color: '#81b64c' },
-  good:         { label: 'Good',       sym: '+',  color: '#95b776' },
-  book:         { label: 'Book',       sym: 'B',  color: '#d5a47d' },
-  inaccuracy:   { label: 'Inaccuracy', sym: '?!', color: '#f7c631' },
-  mistake:      { label: 'Mistake',    sym: '?',  color: '#ffa459' },
-  blunder:      { label: 'Blunder',    sym: '??', color: '#fa412d' },
+  brilliant:  { label: 'Brilliant',  sym: '!!', color: '#26c2a3' },
+  great:      { label: 'Great',      sym: '!',  color: '#749bbf' },
+  forced:     { label: 'Forced',     sym: 'F',  color: '#8e6cc8' },
+  best:       { label: 'Best',       sym: '★',  color: '#81b64c' },
+  excellent:  { label: 'Excellent',  sym: '✓',  color: '#81b64c' },
+  good:       { label: 'Good',       sym: '+',  color: '#95b776' },
+  book:       { label: 'Book',       sym: 'B',  color: '#d5a47d' },
+  inaccuracy: { label: 'Inaccuracy', sym: '?!', color: '#f7c631' },
+  miss:       { label: 'Miss',       sym: '×',  color: '#ff7769' },
+  mistake:    { label: 'Mistake',    sym: '?',  color: '#ffa459' },
+  blunder:    { label: 'Blunder',    sym: '??', color: '#fa412d' },
 };
 
-export const BAD = ['inaccuracy', 'mistake', 'blunder'];
+export const BAD = ['inaccuracy', 'miss', 'mistake', 'blunder'];
 
 const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: Infinity };
+
+// Retained for API compatibility; WintrChess grading has no rating factor.
+export function factor(rating) {
+  if (rating == null || !Number.isFinite(rating)) return 1.02;
+  if (rating < 700) return 1.2;
+  if (rating < 1000) return 1.15;
+  if (rating < 1200) return 1.1;
+  if (rating < 1400) return 1.05;
+  if (rating < 1800) return 1.02;
+  if (rating < 2200) return 1;
+  return 0.8;
+}
 
 // Engine eval -> pawns from `white`'s point of view. Mate is ±20.
 function pawns(ev, white) {
@@ -30,7 +64,8 @@ function pawns(ev, white) {
 
 const uciOf = (move) => move.from + move.to + (move.promotion || '');
 
-// epd(fen) — our openings.json is keyed on the first four FEN fields.
+// epd(fen) — our openings.json is keyed on the first four FEN fields;
+// WintrChess keys its book on the board field only (see boardBook below).
 export const epd = (fen) => fen.split(' ').slice(0, 4).join(' ');
 const boardFen = (fen) => fen.split(' ')[0];
 
@@ -51,9 +86,205 @@ function boardBook(openings) {
   return map;
 }
 
+/* ------------------------------------------- SEE / hanging (WintrChess) --- */
+// Ported from WintrChess' `evaluateExchange` / `getHangingPieces` /
+// `isPieceTrapped` (wintrchess-lib), including the "existing capture"
+// accounting: when the move just played captured something, the first
+// exchange on a square is credited with that captured value. That is why
+// Rxd7-style captures of equal value are not sacrifices under their rules.
+
+const flipTurn = (fen, color) => {
+  const p = fen.split(' ');
+  if (p[1] !== color && p.length > 3) p[3] = '-'; // ep square is turn-relative
+  p[1] = color;
+  return p.join(' ');
+};
+
+const capturedSquareOf = (m) => {
+  if (!m.captured) return null;
+  if ((m.flags || '').includes('e')) return m.to[0] + m.from[1];
+  return m.to;
+};
+
+function withMove(fen, m) {
+  const c = new Chess(m.color ? flipTurn(fen, m.color) : fen);
+  c.move({ from: m.from, to: m.to, promotion: m.promotion || undefined });
+  return c.fen();
+}
+
+// Legal captures onto `square` by the side opposite the victim (WintrChess
+// `getAttackerMoves`, enforceLegal: pinned pieces don't count).
+function attackerMoves(fen, square) {
+  const victim = new Chess(fen).get(square);
+  if (!victim) return [];
+  const enemy = victim.color === 'w' ? 'b' : 'w';
+  return new Chess(flipTurn(fen, enemy))
+    .moves({ verbose: true })
+    .filter((m) => m.color === enemy && m.captured &&
+      (m.to === square || capturedSquareOf(m) === square));
+}
+
+// WintrChess `evaluateExchange(position, square, { move })`.
+// `playedMove` is the move just played on this position (or null); its
+// capture, if any, is the "existing capture" credited at depth 0.
+export function evaluateExchange(fen, square, playedMove = null) {
+  let posFen = fen;
+  const captures = [];
+  let initialAttackerMoves = null;
+  const existingCapture = playedMove && playedMove.captured ? playedMove : null;
+
+  function rec(sq, moveCtx, depth) {
+    const victim = new Chess(posFen).get(sq);
+    if (!victim) return 0;
+    const atk = attackerMoves(posFen, sq);
+    if (initialAttackerMoves == null) initialAttackerMoves = atk;
+    if (!atk.length) return 0;
+    atk.sort((a, b) => VAL[a.piece] - VAL[b.piece]);
+    const lva = atk[0];
+    posFen = withMove(posFen, lva);
+    captures.push(lva);
+    const victimVal = moveCtx && moveCtx.promotion ? VAL.p : VAL[victim.type];
+    const value =
+      victimVal -
+      (depth === 0 && existingCapture ? VAL[existingCapture.captured] : 0) -
+      rec(lva.to, lva, depth + 1);
+    // forceFirst defaults to true in WintrChess.
+    return depth === 0 ? value : Math.max(0, value);
+  }
+
+  const evaluation = rec(square, existingCapture, 0);
+  return { evaluation, captures, initialAttackerMoves: initialAttackerMoves || [] };
+}
+
+// Bare SEE value, kept for callers/tests that don't need the exchange detail.
+export function see(fen, square, playedMove = null) {
+  return evaluateExchange(fen, square, playedMove).evaluation;
+}
+
+const SQUARES = [];
+for (let r = 8; r >= 1; r--) for (const f of 'abcdefgh') SQUARES.push(f + r);
+
+// WintrChess `getHangingPieces`: pieces of `color` losing at least `min`
+// pawns by exchange on their square.
+export function hangingPieces(fen, color, min = 2, playedMove = null, onlySquares = null) {
+  const chess = new Chess(fen);
+  const out = [];
+  for (const sq of onlySquares || SQUARES) {
+    const p = chess.get(sq);
+    if (!p || p.color !== color) continue;
+    const exchange = evaluateExchange(fen, sq, playedMove);
+    if (exchange.evaluation < min) continue;
+    out.push({ square: sq, type: p.type, evaluation: exchange.evaluation, exchange });
+  }
+  return out;
+}
+
+// WintrChess `isPieceTrapped(position, square, opts)`. One deliberate
+// deviation: their mate check generates the opponent's replies from the
+// pre-escape position and plays them on the escape position; we generate
+// replies in the escape position itself, which is what the comment says
+// the check is for ("moves that allow a checkmate from the opponent").
+function isTrapped(fen, square, opts = {}) {
+  const piece = new Chess(fen).get(square);
+  if (!piece) return false;
+  const posFen = flipTurn(fen, piece.color);
+  const diffAttacks = opts.diffAttacks ?? true;
+  const transitive = opts.transitiveAttackCheck ?? true;
+  const mateCheck = opts.mateCheck ?? true;
+  const minLoss = opts.minimumMaterialLoss ?? 2;
+  const playedMove = opts.move || null;
+
+  const currentHanging = hangingPieces(posFen, piece.color, minLoss, playedMove);
+  const curSq = new Set(currentHanging.map((h) => h.square));
+  if (!curSq.has(square)) return false;
+
+  const moves = new Chess(posFen).moves({ square, verbose: true });
+  return moves.every((m) => {
+    const esc = withMove(posFen, m);
+    if (mateCheck) {
+      const replies = new Chess(esc).moves({ verbose: true });
+      if (replies.some((r) => new Chess(withMove(esc, r)).isCheckmate())) return true;
+    }
+    const after = hangingPieces(esc, piece.color, minLoss, m);
+    return diffAttacks
+      ? after.some((h) => (transitive ? !curSq.has(h.square) : h.square === m.to))
+      : after.length > 0;
+  });
+}
+
+/* ------------------------------------------------------------ grading --- */
+
+// WintrChess `WINNING_WP = getWinPercent({ type: "cp", value: 700 })`.
+const WINNING_WP = 100 / (1 + Math.exp(-0.00368208 * 700)); // 92.93
+const CRITICAL_GAP = 0.085; // fraction, between top move and 2nd top
+
 const moverWin = (winWhiteRelative, white) => (white ? winWhiteRelative : 100 - winWhiteRelative);
 
-export function classify(moves, evals, i, openings, marks = []) {
+// WintrChess `isMoveImportant(prev, current)`.
+function isMoveImportant(move, secondWinWhite, white, wa) {
+  // Moves required to escape check cannot be important.
+  if (new Chess(move.before).isCheck()) return false;
+  // Sacrificing more than you gain from promotion doesn't count.
+  if (move.promotion === 'q') return false;
+  // Still super winning after the played move.
+  if (wa >= WINNING_WP) return false;
+  // Still winning even if the found move hadn't been played.
+  if (secondWinWhite != null && moverWin(secondWinWhite, white) >= WINNING_WP) return false;
+  return true;
+}
+
+// WintrChess `evaluateBrilliantMove` (only called for "best" moves).
+function isBrilliantWintr(move, white, evalAfterPawns, secondWinWhite, wa) {
+  if (!isMoveImportant(move, secondWinWhite, white, wa)) return false;
+  // Brilliants cannot leave you in a bad position.
+  if (evalAfterPawns < 0) return false;
+
+  const hanging = hangingPieces(move.after, move.color, 2, move);
+  if (!hanging.length) return false;
+
+  const prevHanging = hangingPieces(move.before, move.color, 2, null);
+  const sum = (a) => a.reduce((s, x) => s + x.evaluation, 0);
+  if (sum(hanging) < sum(prevHanging)) return false;
+
+  // If taking a sacrificed piece creates a >= threat for the taker
+  // (or allows mate in 1), the move is not brilliant ("danger levels").
+  const dangerLevels = hanging.every((sacked) =>
+    sacked.exchange.initialAttackerMoves.every((attack) => {
+      const attackFen = withMove(move.after, attack);
+      const replies = new Chess(attackFen).moves({ verbose: true });
+      if (replies.some((r) => new Chess(withMove(attackFen, r)).isCheckmate())) return true;
+      const minLoss = Math.max(2, sacked.evaluation - 1);
+      return hangingPieces(attackFen, attack.color, minLoss, null).length > 0;
+    })
+  );
+  if (dangerLevels) return false;
+
+  // Desperado: the moved piece was already trapped.
+  if (isTrapped(move.before, move.from)) return false;
+
+  // Every hanging piece is trapped anyway (or the move untrapped one).
+  const allTrapped = hanging.every((h) =>
+    isTrapped(move.after, h.square, { diffAttacks: false, move })
+  );
+  if (allTrapped) return false;
+
+  return true;
+}
+
+// WintrChess `isMoveCritical` (only called for "best" moves).
+function isCriticalWintr(move, white, secondWinWhite, wb, wa) {
+  if (secondWinWhite == null) return false;
+  if (!isMoveImportant(move, secondWinWhite, white, wa)) return false;
+  // A critical move cannot be a capture of free material.
+  if (move.captured) {
+    const capSq = capturedSquareOf(move);
+    if (capSq && evaluateExchange(move.before, capSq, null).evaluation > 0) return false;
+  }
+  const secondLoss = Math.max(0, wb - moverWin(secondWinWhite, white)) / 100;
+  return secondLoss >= CRITICAL_GAP;
+}
+
+export function classify(moves, evals, i, openings, marks = [], ratings = {}) {
   const move = moves[i];
   const before = evals[i];
   const after = evals[i + 1];
@@ -63,7 +294,7 @@ export function classify(moves, evals, i, openings, marks = []) {
   const wb = moverWin(before.win, white);
   const wa = moverWin(after.win, white);
   const loss = Math.max(0, wb - wa); // percent points
-  const wpl = loss / 100; // fraction
+  const wpl = loss / 100; // fraction, WintrChess units
 
   const evalAfter = pawns(after, white);
   const uci = uciOf(move);
@@ -76,7 +307,7 @@ export function classify(moves, evals, i, openings, marks = []) {
 
   // forced: the resulting position has exactly one legal move.
   if (new Chess(move.after).moves({ verbose: true }).length === 1) {
-    cls = 'best'; // v2 treats forced as best; separate 'forced' class comes in v3
+    cls = 'forced';
   }
 
   // theory: resulting board position is in the opening book.
@@ -84,6 +315,15 @@ export function classify(moves, evals, i, openings, marks = []) {
     const book = boardBook(openings);
     const name = book && book.get(boardFen(move.after));
     if (name) { cls = 'book'; opening = name; }
+  }
+
+  // miss: previous move (by the opponent) lost >= 10%, and this move loses
+  // 70-140% of that gift.
+  if (!cls && i > 0 && marks[i - 1]) {
+    const prevLoss = (marks[i - 1].loss || 0) / 100;
+    if (prevLoss >= 0.1 && wpl >= prevLoss * 0.7 && wpl < prevLoss * 1.4) {
+      cls = 'miss';
+    }
   }
 
   if (!cls) {
@@ -104,12 +344,18 @@ export function classify(moves, evals, i, openings, marks = []) {
     else if (wpl < 0.2) wplCls = 'mistake';
     else wplCls = 'blunder';
 
-    // v2 has no brilliant/great/critical — those come in v3
+    if (wplCls === 'best') {
+      if (isBrilliantWintr(move, white, evalAfter, secondWinWhite, wa)) {
+        wplCls = 'brilliant';
+      } else if (isCriticalWintr(move, white, secondWinWhite, wb, wa)) {
+        wplCls = 'great'; // their "critical"
+      }
+    }
     cls = wplCls;
   }
 
   const acc =
-    cls === 'book'
+    ['book', 'forced', 'best', 'brilliant', 'great'].includes(cls)
       ? 100
       : Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * loss) - 3.1669));
 
@@ -119,7 +365,8 @@ export function classify(moves, evals, i, openings, marks = []) {
   };
 }
 
-// Overall accuracy: average of the arithmetic and harmonic mean.
+// Overall accuracy: average of the arithmetic and harmonic mean, which
+// punishes a single disaster more than a plain mean does.
 export function accuracy(marks) {
   if (!marks.length) return null;
   const mean = marks.reduce((a, b) => a + b, 0) / marks.length;

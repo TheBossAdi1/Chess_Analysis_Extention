@@ -1,4 +1,4 @@
-> **Archive · v0.6.0** — Reconstructed from ccr-history/v0.6.0. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
+> **Archive · v0.8.0** — Reconstructed from ccr-history/v0.8.0. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
 
 # Chess Clock Review
 
@@ -41,6 +41,12 @@ accuracy changes under time pressure.
    Stockfish.
 5. **Cached-game viewer** — open `review.html?id=<game_id>` to browse a
    previously-analysed game with the full interactive graph and tables.
+6. **Board overlay** — a classification badge on the destination square of
+   the current move, plus **best-move arrows** (green #1, amber #2) drawn
+   chess.com-style on the board. Toggle with "Best arrows" in the footer.
+7. **Current-move inspector** — under the graph: the move played, its class,
+   win-% loss, think time, and the engine's #1/#2 alternatives with evals
+   and the top PV line.
 
 ## Roadmap
 
@@ -75,16 +81,21 @@ tests/           zero-dependency unit tests (node:test)
 
 ## Status
 
-**v0.6.0** — the extension is now robust: starting a new analysis cancels
-any in-flight one for the old game; stale results from other games are
-ignored (PGN guard); finished games are cached locally keyed by game ID
-with the engine tag `sf17-d14`, so a reload shows the report instantly.
-A standalone viewer (`review.html`) lets you browse any cached analysis
-with the full interactive graph, class table, and clock breakdown. Depth
-remains 14 (sf17-d14).
+**v0.8.0** — the grading is now **WintrChess-exact**: Stockfish 17 lite at
+depth 17 with 2 MultiPV lines for every position, per-search hash reset
+(`ucinewgame` + `isready`), and the full 11-class ladder
+(brilliant / great / forced / best / excellent / good / book / inaccuracy /
+miss / mistake / blunder) with the same win%-loss bands and brilliant/great
+tests as wintrchess.com. The engine tag is `sf17-wintr5`.
 
-The deterministic WintrChess-exact grading (depth 17, per-search hash
-reset, 2 MultiPV) is next.
+On the board: a classification badge on the destination square, and the
+engine's top two moves drawn as arrows (green #1, amber #2) with a "Best
+arrows" toggle in the footer. Under the graph: a current-move inspector
+showing the played move, its class, win-% loss, think time, and the
+engine's #1/#2 alternatives with eval text and the top PV line.
+
+Navigation sync (move-list markers + arrow-key fallback) and body-level
+board overlay that survives chess.com re-renders are next (0.8.1+).
 
 ## License
 

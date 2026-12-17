@@ -1,7 +1,7 @@
 // Service worker: owns the offscreen engine document and relays its messages
 // back to the tab that requested the analysis.
 //
-// v0.6.0: adds analyze-cancel relay and weekly storage cleanup.
+// v0.8.0: depth 17, sf17-wintr5 tag.
 
 let creating = null;
 
@@ -50,7 +50,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     if (tabId == null) return;
     (async () => {
       await ensureOffscreen();
-      await toOffscreen({ type: 'analyze-run', tabId, pgn: msg.pgn, depth: msg.depth || 14 });
+      await toOffscreen({ type: 'analyze-run', tabId, pgn: msg.pgn, depth: msg.depth || 17 });
     })().catch((err) => console.error('[ccr]', err));
     return;
   }
