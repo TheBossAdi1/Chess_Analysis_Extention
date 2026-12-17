@@ -1,0 +1,71 @@
+> **Archive · base** — Reconstructed from ccr-history/base. This is an archive snapshot, not an original release. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
+
+# Chess Clock Review
+
+A Chrome extension that reviews your **finished** chess.com games with a local
+Stockfish engine — right in chess.com's own sidebar, next to the move list.
+No new tab, no overlay over the board.
+
+The pitch: every free reviewer grades *the move*. This one also grades
+*the clock* — how much win probability you lost while thinking, and how your
+accuracy changes under time pressure.
+
+## Scope & fair play
+
+- **Finished games only.** The extension activates on `/game/…` pages for
+  completed games and produces a post-game report. It does not inspect,
+  hint at, or assist in live games, and it is not designed to be used that
+  way.
+- **Private by construction.** Analysis runs locally against the PGN your
+  own browser already fetches from chess.com. Nothing is uploaded anywhere.
+
+## How it will work
+
+1. Detect the finished game under the sidebar (PGN + per-move timestamps).
+2. Feed every position to a local Stockfish 17 engine running in an
+   offscreen document (chess.com's CSP forbids wasm in the page itself).
+3. Classify each of your moves and roll the numbers up into:
+   - a per-player accuracy ring with estimated rating,
+   - a time-bucket breakdown ("what you lose when you play under 5 s"),
+   - an eval graph you can scrub, with each move marked and coloured in the
+     chess.com move list itself.
+
+## Roadmap
+
+| Version | What lands |
+|---|---|
+| 0.1.0 | End-to-end local analysis: game detection, UCI Stockfish in offscreen doc, eval dump |
+| 0.2.0 | Inline sidebar report: result, accuracy, eval bar, move badges, class table |
+| 0.3.0 | Scoring: logistic win%, strict class ladder, opening-book detection |
+| 0.4.0 | Interactive eval graph, navigation sync with chess.com's move list |
+| 0.5.0 | Time angle: think-time buckets, clock verdict, loss under time pressure |
+| 0.6.0 | Robustness: analysis cancel/supersede, stale-result guards, local cache + viewer |
+| 0.8.0 | WintrChess-exact deterministic grading (SF17, depth 17, per-search hash reset) |
+| 0.8.1+ | Body-level board overlay, navigation-following markers, best-move arrows, move inspector |
+
+## Repository layout (planned)
+
+```
+manifest.json    MV3 manifest
+content.js       the on-page review (sidebar UI, game discovery)
+offscreen.js     runs the engines, assembles the report payload
+engine.js        UCI wrapper + engine pool for Stockfish (wasm)
+classify.js      move classification (pure logic, unit-testable)
+background.js    service worker: owns the offscreen doc, relays messages
+review.*         local viewer for a cached/finished analysis
+engine/         Stockfish 17 lite (wasm build + its license)
+lib/            chess.js (PGN/FEN parsing)
+```
+
+## Status
+
+**Skeleton.** Nothing works yet — this repo currently holds the license,
+housekeeping files and this roadmap.
+
+## License
+
+GPLv3 — see [LICENSE](LICENSE). This project bundles the GPL-licensed
+Stockfish engine, so the whole extension is released under GPLv3.
+
+
+Copyright (C) 2026 Adnan Muhannad Adi
