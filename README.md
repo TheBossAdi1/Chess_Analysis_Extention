@@ -1,4 +1,4 @@
-> **Archive · v0.3.0** — Reconstructed from ccr-history/v0.3.0. This is an archive snapshot, not an original release. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
+> **Archive · v0.4.0** — Reconstructed from ccr-history/v0.4.0. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
 
 # Chess Clock Review
 
@@ -26,11 +26,13 @@ accuracy changes under time pressure.
    offscreen document (chess.com's CSP forbids wasm in the page itself).
 3. Classify each of your moves and roll the numbers up into a report drawn
    right above the move list:
-   - the result (winner, final score, **opening name**),
+   - the result (winner, final score, opening name),
    - a per-player accuracy ring with an estimated game rating and average
      win-% lost per move,
-   - an eval bar and an interactive eval graph you can click to scrub,
-   - a colour dot on every move in the move list,
+   - an eval bar and an **interactive eval graph** you can click or drag to
+     scrub through the game,
+   - a colour dot on every move in the move list, with the **current move
+     highlighted** in the list,
    - a small table counting each class for White and Black.
 
 ## Roadmap
@@ -65,13 +67,13 @@ tests/           zero-dependency unit tests (node:test)
 
 ## Status
 
-**v0.3.0** — the scoring is now win%-based (lichess logistic), the class
-ladder has 7 entries (best / excellent / good / book / inaccuracy / mistake /
-blunder), and opening-book detection marks theory moves. A test suite
-(`tests/classify.test.mjs`) covers the ladder, book detection, and accuracy
-aggregation. Classification still runs at depth 14 (sf17-d14).
+**v0.4.0** — the eval graph is now interactive: click or drag to scrub
+through the game, the eval bar and move highlight update in sync, and the
+current move in the chess.com move list gets a yellow outline. The graph
+also shows a tooltip with the move number, class, and win-% loss on hover.
+Depth remains 14 (sf17-d14).
 
-The graph is drawn and clickable; navigation sync and the clock view are next.
+The clock view (time buckets, loss under time pressure) is next.
 
 ## License
 
