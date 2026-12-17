@@ -597,21 +597,42 @@
     </div>`;
   }
 
-  // The display icons are independent of the classifier's portable text symbols.
+  // Use the same scalable artwork on the board, in the move list and in the
+  // report. In particular, !! and ?? should not depend on the OS emoji font.
+  const bang = 'M9 2H15L14.2 15H9.8ZM9.1 17H14.9V22H9.1Z';
+  const question = 'M4.6 7.8C5 3.8 7.8 1.5 12.4 1.5C17 1.5 19.6 3.8 19.6 7.2C19.6 12 14.5 12 14.5 15H9.2C9.2 10 14 10 14 7.4C14 5.3 10.1 5 10 8.3ZM9 17H14.8V22H9Z';
   const glyphs = {
+    great: bang,
+    mistake: question,
+    forced: 'M6 2H20V7H12V10H19V15H12V22H6Z',
     best: 'M12 1 15 8.3 23 9 17 14.3 18.8 22 12 17.8 5.2 22 7 14.3 1 9 9 8.3Z',
     book: 'M1 4Q6 2 11.3 5V21Q6 18 1 19ZM23 4Q18 2 12.7 5V21Q18 18 23 19Z',
     excellent: 'M2 10H6V21H2ZM7 10Q12 6 12 2C16 1 16 5 15 9H20Q23 9 22 12L20 19Q20 21 17 21H11L7 20Z',
     good: 'M1 12 5 8 10 13 19 3 23 7 10 21Z',
     miss: 'M3 7 7 3 12 8 17 3 21 7 16 12 21 17 17 21 12 16 7 21 3 17 8 12Z',
   };
+  const pairs = { brilliant: [bang, bang], inaccuracy: [question, bang], blunder: [question, question] };
+
+  function moveGlyph(key) {
+    const pair = pairs[key];
+    let paths;
+    if (pair) {
+      const gap = key === 'brilliant' ? 4.2 : 5.4;
+      const scale = key === 'brilliant' ? 1 : .72;
+      paths = pair.map((d, i) => {
+        const x = 12 + (i ? gap : -gap);
+        return `<path transform="translate(${x} 0) scale(${scale} 1) translate(-12 0)" d="${d}"/>`;
+      }).join('');
+    } else {
+      paths = `<path d="${glyphs[key]}"/>`;
+    }
+    return `<svg class="ccr-glyph" viewBox="0 0 24 24" fill="white" aria-hidden="true">${paths}</svg>`;
+  }
+
   function classIcon(key, title = '') {
     const label = state.labels[key];
     if (!label) return '<span class="ccr-empty" title="No moves in this group">–</span>';
-    const icon = glyphs[key]
-      ? `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${glyphs[key]}"/></svg>`
-      : label.sym;
-    return `<span class="ccr-icon" style="background:${label.color}" title="${esc(title || label.label)}">${icon}</span>`;
+    return `<span class="ccr-icon" style="background:${label.color}" title="${esc(title || label.label)}">${moveGlyph(key)}</span>`;
   }
 
   // Local estimates only. Phase comes from the opening book and remaining
@@ -779,8 +800,7 @@
       if (dot.dataset.cls === mark.cls) return;   // already correct
       dot.dataset.cls = mark.cls;
       dot.style.background = label.color;
-      dot.style.fontSize = label.sym.length > 1 ? '7px' : '9px';
-      dot.textContent = label.sym;
+      dot.innerHTML = moveGlyph(mark.cls);
       const lost = Number.isFinite(mark.loss) ? mark.loss.toFixed(1) : '0.0';
       dot.title = `${label.label} — ${lost}% win chance lost`;
     });
@@ -835,30 +855,15 @@
     if (!layer) {
       layer = document.createElement('div');
       layer.id = 'ccr-board-layer';
-      layer.innerHTML =
-        '<svg class="ccr-best-arrow second" style="display:none" aria-hidden="true">' +
-        '<line class="shaft"/><polygon class="head"/></svg>' +
-        '<svg class="ccr-best-arrow" style="display:none" aria-hidden="true">' +
-        '<line class="shaft"/><polygon class="head"/></svg>' +
-        '<div class="ccr-badge off"></div>';
-    } else {
-      // A layer left by the previous content script can lack the second
-      // arrow SVG; add whichever piece is missing before painting.
-      if (!layer.querySelector('.ccr-best-arrow.second')) {
-        layer.insertAdjacentHTML('afterbegin',
-          '<svg class="ccr-best-arrow second" style="display:none" aria-hidden="true">' +
-          '<line class="shaft"/><polygon class="head"/></svg>');
-      }
-      if (!layer.querySelector('.ccr-best-arrow:not(.second)')) {
-        const badge = layer.querySelector('.ccr-badge');
-        const html = '<svg class="ccr-best-arrow" style="display:none" aria-hidden="true">' +
-          '<line class="shaft"/><polygon class="head"/></svg>';
-        if (badge) badge.insertAdjacentHTML('beforebegin', html);
-        else layer.insertAdjacentHTML('beforeend', html);
-      }
-      if (!layer.querySelector('.ccr-badge')) {
-        layer.insertAdjacentHTML('beforeend', '<div class="ccr-badge off"></div>');
-      }
+    }
+    if (layer.querySelectorAll('.ccr-best-arrow path.shaft').length !== 2 || !layer.querySelector('.ccr-badge')) {
+      // One SVG unit is one square. The browser handles board resizing and
+      // high-DPI displays without rounding individual vertices to pixels.
+      const arrow = (rank) => `<svg class="ccr-best-arrow ${rank}" viewBox="0 0 8 8"
+        preserveAspectRatio="none" aria-hidden="true" style="display:none">
+        <path class="shaft" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>
+        <path class="head" fill="currentColor"/></svg>`;
+      layer.innerHTML = arrow('second') + arrow('first') + '<div class="ccr-badge off"></div>';
     }
     if (layer.parentElement !== document.body) document.body.appendChild(layer);
     if (!boardLayerWired) {
@@ -883,58 +888,39 @@
     observedBoard = null;
   }
 
-  // chess.com-style arrow for an engine move from the position on screen:
-  // a thick translucent shaft from the origin square's centre to a triangular
-  // head at the target square, like their right-click-drag arrows. Knight
-  // moves are straight centre-to-centre, exactly like theirs. `scale` sizes
-  // the second line down so both arrows stay readable where they overlap.
-  function paintBestArrow(layer, board, r, bestUci, selector, scale = 1) {
-    const svg = layer.querySelector(selector || '.ccr-best-arrow:not(.second)');
-    if (!svg) return;
-    const hide = () => { svg.style.display = 'none'; };
-    if (!bestUci || !/^[a-h][1-8][a-h][1-8]/.test(bestUci)) return hide();
-    const from = bestUci.slice(0, 2);
-    const to = bestUci.slice(2, 4);
-    if (from === to) return hide();
-
-    const flipped = boardFlipped(board);
-    const sqW = r.width / 8;
-    const sqH = r.height / 8;
-    const centre = (sq) => {
-      const { x, y } = squareXY(sq, flipped);
-      return [(x + 0.5) * sqW, (y + 0.5) * sqH];
-    };
-    const [x1, y1] = centre(from);
-    const [x2, y2] = centre(to);
-    const dx = x2 - x1;
-    const dy = y2 - y1;
-    const len = Math.hypot(dx, dy);
-    if (!len) return hide();
-    const ux = dx / len;
-    const uy = dy / len;
-    const sq = (sqW + sqH) / 2;
-    // Tip just short of the target centre; head base behind it.
-    const tipX = x2 - ux * sq * 0.08;
-    const tipY = y2 - uy * sq * 0.08;
-    const headLen = sq * 0.44 * scale;
-    const headHalf = sq * 0.23 * scale;
-    const baseX = tipX - ux * headLen;
-    const baseY = tipY - uy * headLen;
-
+  function paintBestArrow(svg, uci, flipped, scale = 1) {
+    if (!uci || !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci) || uci.slice(0, 2) === uci.slice(2, 4)) {
+      svg.style.display = 'none';
+      return;
+    }
     svg.style.display = 'block';
-    svg.setAttribute('viewBox', `0 0 ${r.width} ${r.height}`);
-    const shaft = svg.querySelector('.shaft');
+    const key = `${uci}:${flipped}`;
+    if (svg.dataset.move === key) return;
+    svg.dataset.move = key;
+    const from = squareXY(uci.slice(0, 2), flipped);
+    const to = squareXY(uci.slice(2, 4), flipped);
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    let shaft = `M${from.x + .5} ${from.y + .5}`;
+    let last = from;
+    // Knights travel the long leg first, then turn into the target square.
+    if (Math.abs(dx * dy) === 2) {
+      last = Math.abs(dx) === 2 ? { x: to.x, y: from.y } : { x: from.x, y: to.y };
+      shaft += `L${last.x + .5} ${last.y + .5}`;
+    }
+    const angle = Math.atan2(to.y - last.y, to.x - last.x);
+    const length = .5 * scale;
+    const half = .31 * scale;
+    const tipX = to.x + .5;
+    const tipY = to.y + .5;
+    const baseX = tipX - length * Math.cos(angle);
+    const baseY = tipY - length * Math.sin(angle);
+    const line = svg.querySelector('.shaft');
+    line.setAttribute('stroke-width', .24 * scale);
+    line.setAttribute('d', `${shaft}L${baseX} ${baseY}`);
     const head = svg.querySelector('.head');
-    const set = (el, k, v) => { if (el.getAttribute(k) !== v) el.setAttribute(k, v); };
-    set(shaft, 'x1', x1.toFixed(1));
-    set(shaft, 'y1', y1.toFixed(1));
-    set(shaft, 'x2', (baseX + ux * sq * 0.06).toFixed(1));
-    set(shaft, 'y2', (baseY + uy * sq * 0.06).toFixed(1));
-    set(shaft, 'stroke-width', Math.max(2.5, sq * 0.27 * scale).toFixed(1));
-    set(head, 'points',
-      `${tipX.toFixed(1)},${tipY.toFixed(1)} ` +
-      `${(baseX - uy * headHalf).toFixed(1)},${(baseY + ux * headHalf).toFixed(1)} ` +
-      `${(baseX + uy * headHalf).toFixed(1)},${(baseY - ux * headHalf).toFixed(1)}`);
+    head.setAttribute('d', `M0 0L${-length} ${half}V${-half}Z`);
+    head.setAttribute('transform', `translate(${tipX} ${tipY}) rotate(${angle * 180 / Math.PI})`);
   }
 
   // Draw the badge for the move the panel is currently sitting on, plus the
@@ -962,7 +948,7 @@
     const hasBadge = !!(mark && label && mark.to);
     const ev = state.evals && state.evals[state.cur];
     const best = state.showArrow && ev && ev.best ? ev.best : null;
-    const best2 = state.showArrow && ev && ev.best2 && ev.best2 !== best ? ev.best2 : null;
+    const best2 = best && ev.best2 && ev.best2.slice(0, 4) !== best.slice(0, 4) ? ev.best2 : null;
     if (!hasBadge && !best && !best2) {
       if (!badge.classList.contains('off')) badge.classList.add('off');
       layer.querySelectorAll('.ccr-best-arrow').forEach((svg) => { svg.style.display = 'none'; });
@@ -977,49 +963,29 @@
     layer.style.width = `${r.width}px`;
     layer.style.height = `${r.height}px`;
 
-    // Second line first (smaller, amber), then the top move on top — so a
-    // played move graded "best" is usually sitting on one of the two arrows.
-    if (best2) paintBestArrow(layer, board, r, best2, '.ccr-best-arrow.second', 0.78);
-    else {
-      const svg = layer.querySelector('.ccr-best-arrow.second');
-      if (svg) svg.style.display = 'none';
-    }
-    if (best) paintBestArrow(layer, board, r, best);
-    else {
-      const svg = layer.querySelector('.ccr-best-arrow:not(.second)');
-      if (svg) svg.style.display = 'none';
-    }
+    const flipped = boardFlipped(board);
+    paintBestArrow(layer.querySelector('.ccr-best-arrow.second'), best2, flipped, .8);
+    paintBestArrow(layer.querySelector('.ccr-best-arrow.first'), best, flipped);
 
     if (!hasBadge) {
       if (!badge.classList.contains('off')) badge.classList.add('off');
       return;
     }
-    const { x, y } = squareXY(mark.to, boardFlipped(board));
+    const { x, y } = squareXY(mark.to, flipped);
     const sqW = r.width / 8;
     const sqH = r.height / 8;
-    // Top-right of the destination square, inset from the corner so the
-    // badge stays inside the board even on edge squares.
-    const px = (x + 0.79) * sqW;
-    const py = (y + 0.21) * sqH;
-    const size = Math.max(14, Math.round(sqW * 0.4));
-    const left = `${px.toFixed(1)}px`;
-    const top = `${py.toFixed(1)}px`;
-    const wh = `${size}px`;
-    const font = `${Math.max(8, Math.round(size * (label.sym.length > 1 ? 0.42 : 0.55)))}px`;
-
-    if (badge.style.left !== left) badge.style.left = left;
-    if (badge.style.top !== top) badge.style.top = top;
-    if (badge.style.width !== wh) badge.style.width = wh;
-    if (badge.style.height !== wh) badge.style.height = wh;
-    if (badge.style.fontSize !== font) badge.style.fontSize = font;
-    if (badge.style.getPropertyValue('--ccr-c') !== label.color) {
-      badge.style.setProperty('--ccr-c', label.color);
-    }
-    if (badge.textContent !== label.sym) badge.textContent = label.sym;
+    // Sit across the corner, clear of the piece, except at the board edges.
+    const size = Math.max(14, Math.round(Math.min(sqW, sqH) * .42));
+    const inset = size / 2 + 2;
+    badge.style.left = `${Math.min((x + .95) * sqW, r.width - inset)}px`;
+    badge.style.top = `${Math.max((y + .05) * sqH, inset)}px`;
+    badge.style.width = badge.style.height = `${size}px`;
     if (badge.dataset.cls !== mark.cls) {
       badge.dataset.cls = mark.cls;
-      badge.title = `${label.label} — ${Number.isFinite(mark.loss) ? mark.loss.toFixed(1) : '0.0'}% win chance lost`;
+      badge.style.backgroundColor = label.color;
+      badge.innerHTML = moveGlyph(mark.cls);
     }
+    badge.title = `${label.label} — ${Number.isFinite(mark.loss) ? mark.loss.toFixed(1) : '0.0'}% win chance lost`;
     if (badge.classList.contains('off')) badge.classList.remove('off');
   }
 

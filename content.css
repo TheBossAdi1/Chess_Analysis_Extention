@@ -176,12 +176,15 @@
   height: var(--icon);
   width: var(--icon);
   border-radius: 50%;
-  font: 1000 calc(var(--icon) * .81)/1 system-ui, sans-serif;
   color: #fff;
-  letter-spacing: -.08em;
-  padding-right: .07em;
 }
-#ccr-sum .ccr-icon svg { width: 77%; height: 77%; margin-right: -.07em; }
+#ccr-sum .ccr-icon svg, .node .ccr-mark svg, #ccr-board-layer .ccr-glyph {
+  display: block;
+  width: 80%;
+  height: 80%;
+  flex: none;
+  fill: #fff;
+}
 #ccr-sum .ccr-empty { color: #999896; }
 #ccr-sum .ccr-more {
   width: 100%;
@@ -242,8 +245,7 @@
 /* The per-move dots, appended inside chess.com's own .node elements. */
 .node .ccr-mark {
   display: inline-flex; align-items: center; justify-content: center;
-  min-width: 13px; height: 13px; padding: 0 1px; margin-left: 4px; border-radius: 999px;
-  font-size: 8px; font-weight: 900; line-height: 1; letter-spacing: -.05em; color: #fff;
+  width: 15px; height: 15px; margin-left: 4px; border-radius: 50%;
   vertical-align: middle; flex: none;
   box-shadow: 0 1px 2px rgba(0,0,0,.45);
   pointer-events: none;
@@ -265,23 +267,17 @@
   display: flex; align-items: center; justify-content: center;
   transform: translate(-50%, -50%);
   border-radius: 50%;
-  background: var(--ccr-c, #81b64c);
-  color: #fff; font-weight: 900; line-height: 1; letter-spacing: -.04em;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  box-shadow: 0 1px 3px rgba(0,0,0,.55), 0 0 0 1.5px rgba(0,0,0,.28);
-  transition: background-color .15s linear;
+  box-shadow: 0 0 0 1.5px #fff, 0 2px 4px 1px #0005;
 }
 #ccr-board-layer .ccr-badge.off { display: none; }
-/* Best-move arrow, drawn chess.com-style: thick translucent shaft with
-   a triangular head, in SVG so it scales with the board. */
+/* Composite each arrow as a unit so the head and shaft have no dark seam. */
 #ccr-board-layer .ccr-best-arrow {
   position: absolute; inset: 0; width: 100%; height: 100%;
   overflow: visible; pointer-events: none;
+  color: #79b644;
+  opacity: .8;
 }
-#ccr-board-layer .ccr-best-arrow .shaft {
-  stroke: rgba(129,182,76,.72); stroke-linecap: round;
+#ccr-board-layer .ccr-best-arrow.second {
+  color: #ff9a19;
+  opacity: .66;
 }
-#ccr-board-layer .ccr-best-arrow .head { fill: rgba(129,182,76,.88); }
-/* Second engine line: amber and thinner, underneath the top move. */
-#ccr-board-layer .ccr-best-arrow.second .shaft { stroke: rgba(245,164,65,.62); }
-#ccr-board-layer .ccr-best-arrow.second .head { fill: rgba(245,164,65,.82); }

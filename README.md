@@ -32,8 +32,9 @@ toolbar button reopens **AdiNalisis**.
   the graph, move list and board navigation.
 - **Move inspector:** check the played move, time spent, win probability lost,
   alternatives and the engine's continuation.
-- **Board annotations:** see the move's classification on its destination square.
-  Toggle **Best arrows** to show the top two choices in green and amber.
+- **Board annotations:** the destination square shows the same move badge as
+  the report. Toggle **Best arrows** to see the top two choices in green and
+  amber. Knight arrows follow an L-shaped path.
 
 ## How it works
 
@@ -71,8 +72,9 @@ sacrifice grading can throw `Invalid FEN: missing black king`.
 
 ## Screenshots
 
-[Preview AdiNalisis](screenshots/AdiNalisis.png) — the Opera Game analyzed
-by the extension in Brave, using a local test sidebar.
+The Opera Game analyzed in Brave using a local test board and sidebar:
+[AdiNalisis](screenshots/AdiNalisis.png) · [Great move](screenshots/board-great.png) ·
+[Knight arrows](screenshots/board-knight.png)
 
 ## Version history
 
