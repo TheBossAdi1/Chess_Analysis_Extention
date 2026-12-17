@@ -1,7 +1,6 @@
 // Service worker: owns the offscreen engine document and relays its messages
 // back to the tab that requested the analysis.
-//
-// v0.8.0: depth 17, sf17-wintr5 tag.
+const WEEK = 7 * 24 * 3600 * 1000;
 
 let creating = null;
 
@@ -55,14 +54,15 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     return;
   }
 
-  // From the content script: cancel an in-flight analysis.
+  // From the content script: the user switched games — stop the engine
+  // work for the old one instead of letting it run to completion.
   if (msg.type === 'analyze-cancel') {
-    const tabId = sender.tab && sender.tab.id;
-    if (tabId == null) return;
     (async () => {
-      await ensureOffscreen();
-      await toOffscreen({ type: 'analyze-cancel', tabId, pgn: msg.pgn });
-    })().catch((err) => console.error('[ccr]', err));
+      try {
+        if (chrome.offscreen.hasDocument && !(await chrome.offscreen.hasDocument())) return;
+      } catch (_) { /* hasDocument unavailable: try the send anyway */ }
+      await toOffscreen({ type: 'analyze-cancel', pgn: msg.pgn }, 2);
+    })().catch(() => {});
     return;
   }
 
@@ -72,6 +72,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     chrome.tabs.sendMessage(msg.tabId, msg).catch(() => {});
     return;
   }
+
 });
 
 // Toolbar icon: bring the on-page report into view. Everything lives in the
@@ -82,7 +83,6 @@ chrome.action.onClicked.addListener(async (tab) => {
 });
 
 // Drop games older than a week so storage doesn't grow forever.
-const WEEK = 7 * 24 * 60 * 60 * 1000;
 async function cleanup() {
   const all = await chrome.storage.local.get(null);
   const stale = Object.keys(all).filter(

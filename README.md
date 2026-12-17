@@ -1,4 +1,4 @@
-> **Archive · v0.8.0** — Reconstructed from ccr-history/v0.8.0. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
+> **Archive · v0.8.1** — Reconstructed from ccr-history/v0.8.1. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
 
 # Chess Clock Review
 
@@ -42,11 +42,8 @@ accuracy changes under time pressure.
 5. **Cached-game viewer** — open `review.html?id=<game_id>` to browse a
    previously-analysed game with the full interactive graph and tables.
 6. **Board overlay** — a classification badge on the destination square of
-   the current move, plus **best-move arrows** (green #1, amber #2) drawn
-   chess.com-style on the board. Toggle with "Best arrows" in the footer.
-7. **Current-move inspector** — under the graph: the move played, its class,
-   win-% loss, think time, and the engine's #1/#2 alternatives with evals
-   and the top PV line.
+   the current move, drawn on a body-level layer that survives chess.com's
+   board re-renders.
 
 ## Roadmap
 
@@ -59,7 +56,8 @@ accuracy changes under time pressure.
 | 0.5.0 | Time angle: think-time buckets, clock verdict, loss under time pressure |
 | 0.6.0 | Robustness: analysis cancel/supersede, stale-result guards, local cache + viewer |
 | 0.8.0 | WintrChess-exact deterministic grading (SF17, depth 17, per-search hash reset) |
-| 0.8.1+ | Body-level board overlay, navigation-following markers, best-move arrows, move inspector |
+| 0.8.1 | Body-level board overlay: badge survives re-renders, panel reorganized |
+| 0.8.2+ | Navigation-following markers, best-move arrows, move inspector |
 
 ## Repository layout
 
@@ -81,21 +79,14 @@ tests/           zero-dependency unit tests (node:test)
 
 ## Status
 
-**v0.8.0** — the grading is now **WintrChess-exact**: Stockfish 17 lite at
-depth 17 with 2 MultiPV lines for every position, per-search hash reset
-(`ucinewgame` + `isready`), and the full 11-class ladder
-(brilliant / great / forced / best / excellent / good / book / inaccuracy /
-miss / mistake / blunder) with the same win%-loss bands and brilliant/great
-tests as wintrchess.com. The engine tag is `sf17-wintr5`.
+**v0.8.1** — the board badge now lives on a body-level fixed layer
+(`#ccr-board-layer`), so it survives chess.com's board component re-renders
+(which wipe anything appended inside the board). The badge shows the
+classification symbol/colour for the current move's destination square.
+The report panel has been reorganized to accommodate the board overlay.
+Grading remains WintrChess-exact (sf17-wintr5, depth 17, 2 MultiPV).
 
-On the board: a classification badge on the destination square, and the
-engine's top two moves drawn as arrows (green #1, amber #2) with a "Best
-arrows" toggle in the footer. Under the graph: a current-move inspector
-showing the played move, its class, win-% loss, think time, and the
-engine's #1/#2 alternatives with eval text and the top PV line.
-
-Navigation sync (move-list markers + arrow-key fallback) and body-level
-board overlay that survives chess.com re-renders are next (0.8.1+).
+Navigation-following markers and best-move arrows are next.
 
 ## License
 
