@@ -1,4 +1,4 @@
-> **Archive · v0.8.3** — Reconstructed from ccr-history/v0.8.3. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
+> **Archive · v0.8.4** — Reconstructed from ccr-history/v0.8.4. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
 
 # Chess Clock Review
 
@@ -46,9 +46,12 @@ accuracy changes under time pressure.
    board re-renders.
 7. **Navigation sync** — the badge and inspector follow chess.com's own
    move navigation (move-list markers, arrow keys, prev/next buttons).
-8. **Best-move arrow** — the engine's top move drawn as a chess.com-style
-   arrow on the board (green, thick translucent shaft with triangular
-   head).
+8. **Best-move arrows** — the engine's top two moves drawn as chess.com-style
+   arrows on the board (green #1, amber #2), with a "Best arrows" toggle
+   in the footer.
+9. **Current-move inspector** — under the graph: the move played, its class,
+   win-% loss, think time, the engine's #1/#2 alternatives with evals,
+   and the top PV line.
 
 ## Roadmap
 
@@ -64,7 +67,8 @@ accuracy changes under time pressure.
 | 0.8.1 | Body-level board overlay: badge survives re-renders, panel reorganized |
 | 0.8.2 | Badge/inspector follows chess.com navigation (move-list markers + arrow-key fallback) |
 | 0.8.3 | Best-move arrow (chess.com style) on the board |
-| 0.8.4+ | Top-2 arrows, Best arrows toggle, current-move inspector with PV line |
+| 0.8.4 | Top-2 arrows (green #1, amber #2) + Best arrows toggle |
+| 0.8.5 | Current-move inspector with before-alternatives and PV line |
 
 ## Repository layout
 
@@ -86,16 +90,17 @@ tests/           zero-dependency unit tests (node:test)
 
 ## Status
 
-**v0.8.3** — the engine's best move is now drawn on the board as a
-chess.com-style arrow (green, thick translucent shaft with triangular
-head, SVG so it scales with the board). The arrow is drawn on the
-body-level `#ccr-board-layer` so it survives board re-renders. The badge
-on the destination square remains. Grading remains WintrChess-exact
-(sf17-wintr5, depth 17, 2 MultiPV).
+**v0.8.4** — the engine's top two moves are now drawn on the board as
+chess.com-style arrows: green #1 (thicker) and amber #2 (thinner,
+underneath). A "Best arrows" toggle in the footer shows/hides both
+arrows. The current-move inspector under the graph now shows the engine's
+#1/#2 alternatives with evals and the top PV line (up to 6 moves). The
+board layer has a heal mechanism that restores it if chess.com's board
+re-render removes it. Grading remains WintrChess-exact (sf17-wintr5,
+depth 17, 2 MultiPV).
 
-Top-2 arrows (green #1, amber #2), a "Best arrows" toggle in the footer,
-and the current-move inspector with before-alternatives and PV line are
-next (0.8.4+).
+The final polish — screenshots, install instructions, architecture docs,
+privacy section, and full test suite — is next.
 
 ## License
 
