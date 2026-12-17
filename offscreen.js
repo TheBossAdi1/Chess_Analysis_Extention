@@ -2,6 +2,12 @@
 // wouldn't allow wasm-unsafe-eval inside the content script), classifies every
 // move against the engine's lines, and ships the finished report back to the
 // tab that asked for it.
+//
+// v0.6.0: adds cancellation + supersession. The content script sends
+// `analyze-cancel` when the user switches games. The running session is
+// stopped (engines get UCI `stop`), its pool is disposed, and nothing further
+// is sent for it. A new `analyze-run` arriving mid-analysis also aborts the
+// old one instead of queueing behind a game nobody is looking at anymore.
 
 import { Chess } from './lib/chess.js';
 import { EnginePool, poolSize, linesToEval, terminalEval } from './engine.js';
@@ -17,14 +23,46 @@ const openingsReady = fetch('openings.json')
 let openings = null;
 openingsReady.then((o) => { openings = o; });
 
-let busy = false;
+// One analysis at a time. `active` is the running session object shared with
+// run(): { tabId, pgn, cancelled, pool }.
+let active = null;
+let queued = null;
+let running = false;
+
+function abortActive() {
+  if (!active) return;
+  active.cancelled = true;
+  if (active.pool) active.pool.stopAll();
+}
 
 chrome.runtime.onMessage.addListener((msg) => {
-  if (!msg || msg.type !== 'analyze-run') return;
-  if (busy) return; // one analysis at a time; the later one is the user's problem
-  busy = true;
-  run(msg)
+  if (!msg) return;
+
+  if (msg.type === 'analyze-cancel') {
+    // Only cancel the game the tab asked to cancel (or any, if unspecified).
+    if (!msg.pgn || (active && active.pgn === msg.pgn)) abortActive();
+    return;
+  }
+
+  if (msg.type !== 'analyze-run') return;
+  if (running) {
+    // A new request supersedes whatever is running: stop it now and take
+    // the new game next, rather than finishing a stale analysis first.
+    if (active && active.pgn === msg.pgn) return; // already analysing this
+    queued = msg;
+    abortActive();
+    return;
+  }
+  start(msg);
+});
+
+function start(msg) {
+  running = true;
+  const session = { tabId: msg.tabId, pgn: msg.pgn, cancelled: false, pool: null };
+  active = session;
+  run(msg, session)
     .catch((err) => {
+      if (session.cancelled) return;
       console.error('[ccr] analysis', err);
       send({
         type: 'analysis-error',
@@ -33,10 +71,18 @@ chrome.runtime.onMessage.addListener((msg) => {
         message: String((err && err.message) || err),
       });
     })
-    .finally(() => { busy = false; });
-});
+    .finally(() => {
+      running = false;
+      if (active === session) active = null;
+      if (queued) {
+        const next = queued;
+        queued = null;
+        start(next);
+      }
+    });
+}
 
-async function run({ tabId, pgn, depth = 14 }) {
+async function run({ tabId, pgn, depth = 14 }, session) {
   if (!pgn) {
     send({ type: 'analysis-error', tabId, pgn, message: 'No PGN' });
     return;
@@ -51,6 +97,7 @@ async function run({ tabId, pgn, depth = 14 }) {
   }
 
   await openingsReady; // `openings` is set by the .then above, before this resolves
+  if (session.cancelled) return;
 
   const finalDepth = Math.max(1, depth | 0);
 
@@ -70,11 +117,14 @@ async function run({ tabId, pgn, depth = 14 }) {
 
   let done = 0;
   const pool = new EnginePool(poolSize(6), 16);
+  session.pool = pool;
 
   try {
     await pool.map(queue, async (engine, i) => {
+      if (session.cancelled) return;
       const c = new Chess(fens[i]);
       const lines = await engine.analyse(fens[i], { depth: finalDepth, multipv: 2 });
+      if (session.cancelled) return;
       evals[i] = linesToEval(lines, c.turn()) || { win: 50, cp: 0, text: '0.0' };
       done++;
       if (done % 3 === 0 || done === queue.length) {
@@ -83,7 +133,10 @@ async function run({ tabId, pgn, depth = 14 }) {
     });
   } finally {
     pool.dispose();
+    session.pool = null;
   }
+
+  if (session.cancelled) return; // superseded: say nothing more about this game
 
   // Classify sequentially: the "miss" rule looks at the previous mark.
   const marks = [];

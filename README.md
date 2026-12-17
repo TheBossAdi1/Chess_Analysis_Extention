@@ -1,4 +1,4 @@
-> **Archive · v0.5.0** — Reconstructed from ccr-history/v0.5.0. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
+> **Archive · v0.6.0** — Reconstructed from ccr-history/v0.6.0. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
 
 # Chess Clock Review
 
@@ -36,6 +36,11 @@ accuracy changes under time pressure.
    - a colour dot on every move in the move list, with the **current move
      highlighted** in the list,
    - a small table counting each class for White and Black.
+4. **Local cache** — finished analyses are stored in `chrome.storage.local`
+   so revisiting a game shows the report instantly without re-running
+   Stockfish.
+5. **Cached-game viewer** — open `review.html?id=<game_id>` to browse a
+   previously-analysed game with the full interactive graph and tables.
 
 ## Roadmap
 
@@ -64,17 +69,22 @@ page.js          main-world bridge: hands the board PGN to the content script
 offscreen.html   tiny host page for the engine worker
 background.js    service worker: owns the offscreen doc, relays messages
 openings.json    opening book (epd-keyed, ~430 KB)
+review.*         local viewer for a cached/finished analysis
 tests/           zero-dependency unit tests (node:test)
 ```
 
 ## Status
 
-**v0.5.0** — the clock view is live: the report now shows a "Clock verdict"
-section breaking down average win-% loss and blunder/inaccuracy/mistake rate
-by think-time bucket. This is the key differentiator — no other free reviewer
-shows *when* your clock is hurting you. Depth remains 14 (sf17-d14).
+**v0.6.0** — the extension is now robust: starting a new analysis cancels
+any in-flight one for the old game; stale results from other games are
+ignored (PGN guard); finished games are cached locally keyed by game ID
+with the engine tag `sf17-d14`, so a reload shows the report instantly.
+A standalone viewer (`review.html`) lets you browse any cached analysis
+with the full interactive graph, class table, and clock breakdown. Depth
+remains 14 (sf17-d14).
 
-Robustness features (cancel/supersede, cache, viewer) are next.
+The deterministic WintrChess-exact grading (depth 17, per-search hash
+reset, 2 MultiPV) is next.
 
 ## License
 

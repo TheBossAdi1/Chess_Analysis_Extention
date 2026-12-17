@@ -1,5 +1,7 @@
 // Service worker: owns the offscreen engine document and relays its messages
 // back to the tab that requested the analysis.
+//
+// v0.6.0: adds analyze-cancel relay and weekly storage cleanup.
 
 let creating = null;
 
@@ -53,6 +55,17 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     return;
   }
 
+  // From the content script: cancel an in-flight analysis.
+  if (msg.type === 'analyze-cancel') {
+    const tabId = sender.tab && sender.tab.id;
+    if (tabId == null) return;
+    (async () => {
+      await ensureOffscreen();
+      await toOffscreen({ type: 'analyze-cancel', tabId, pgn: msg.pgn });
+    })().catch((err) => console.error('[ccr]', err));
+    return;
+  }
+
   // From the offscreen document: relay to the tab.
   if (msg.type === 'analysis-progress' || msg.type === 'analysis-done' || msg.type === 'analysis-error') {
     if (msg.tabId == null) return;
@@ -67,3 +80,17 @@ chrome.action.onClicked.addListener(async (tab) => {
   if (!tab || tab.id == null) return;
   chrome.tabs.sendMessage(tab.id, { type: 'focus-panel' }).catch(() => {});
 });
+
+// Drop games older than a week so storage doesn't grow forever.
+const WEEK = 7 * 24 * 60 * 60 * 1000;
+async function cleanup() {
+  const all = await chrome.storage.local.get(null);
+  const stale = Object.keys(all).filter(
+    (k) => k.startsWith('game_') && (!all[k].ts || Date.now() - all[k].ts > WEEK)
+  );
+  if (stale.length) await chrome.storage.local.remove(stale);
+}
+
+chrome.runtime.onStartup.addListener(cleanup);
+chrome.runtime.onInstalled.addListener(cleanup);
+cleanup();
