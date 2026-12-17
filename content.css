@@ -1,0 +1,287 @@
+/* Keep the site's move list mounted behind the review for board navigation. */
+[data-ccr-host] { position: relative !important; }
+[data-ccr-row="grid"] {
+  grid-auto-flow: column !important;
+  grid-template-columns: none !important;
+  grid-auto-columns: minmax(0, 1fr) !important;
+}
+[data-ccr-row="flex"] { display: flex !important; flex-wrap: nowrap !important; }
+[data-ccr-row] > :is(button, a, li, div, [role="tab"]) {
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+}
+[data-ccr-open] > :not(#ccr-tab) {
+  background-color: #232220 !important;
+  color: #bfbebd !important;
+  box-shadow: none !important;
+}
+#ccr-fallback { background: #232220; flex: none; width: 100%; }
+#ccr-tab, #ccr-fallback > button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  color: #bfbebd;
+  background: #232220;
+  border: none;
+  border-radius: 6px 6px 0 0;
+  padding: 0 2px;
+  height: 62px;
+  font: 400 15px/1.2 system-ui, sans-serif;
+  container-type: inline-size;
+  cursor: pointer;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+#ccr-tab svg { height: 38%; max-height: 27px; color: #969593; }
+#ccr-tab span { max-width: 100%; font-size: clamp(10px, 16cqw, 15px); overflow: hidden; text-overflow: ellipsis; }
+#ccr-tab:hover, #ccr-fallback > button:hover { color: white; background: #30302d; }
+#ccr-tab[aria-selected="true"], #ccr-fallback > button[aria-selected="true"] {
+  color: #fff;
+  background: #282725;
+}
+#ccr-tab[aria-selected="true"] svg { color: #eee; }
+#ccr-tab:focus-visible, #ccr-sum :focus-visible { outline: 2px solid #99c46b; outline-offset: -2px; }
+#ccr-sum[hidden], #ccr-sum [hidden] { display: none !important; }
+#ccr-sum {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 20;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #555451 transparent;
+  container-type: inline-size;
+  background: #282725;
+  color: #fff;
+  text-align: left;
+  font: 700 16px/1.3 "Open Sans", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  color-scheme: dark;
+}
+#ccr-sum, #ccr-sum * { box-sizing: border-box; }
+#ccr-sum .ccr-body {
+  --pad: clamp(12px, 4.7cqw, 30px);
+  --cell: clamp(46px, 13.5cqw, 80px);
+  --row: clamp(37px, 8.6cqw, 50px);
+  --icon: clamp(22px, 5cqw, 29px);
+  --number: clamp(17px, 3.8cqw, 22px);
+  font-size: clamp(14px, 3.15cqw, 18px);
+  padding: 12px var(--pad) 22px;
+}
+#ccr-sum .ccr-status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-height: 55%;
+  padding: 24px;
+  text-align: center;
+  color: #d3d2d1;
+}
+#ccr-sum .ccr-status[data-progress]::after {
+  content: "";
+  width: 65%;
+  max-width: 280px;
+  height: 6px;
+  border-radius: 6px;
+  background: linear-gradient(to right, #81b64c var(--done), #444340 var(--done));
+}
+#ccr-sum .ccr-evalwrap { position: relative; }
+#ccr-sum .ccr-graph {
+  display: block;
+  width: 100%;
+  height: clamp(72px, 16.3cqw, 110px);
+  border-radius: 6px;
+  cursor: crosshair;
+  touch-action: none;
+}
+#ccr-sum .ccr-tip {
+  display: none;
+  position: absolute;
+  z-index: 1;
+  transform: translateY(-50%);
+  background: #e4e3e1;
+  color: #393836;
+  box-shadow: 0 1px 5px #0007;
+  padding: 8px 10px;
+  border: 1px solid #555;
+  border-radius: 3px;
+  white-space: nowrap;
+  font: 700 14px/1.2 system-ui, sans-serif;
+  pointer-events: none;
+}
+#ccr-sum .ccr-tip.on { display: block; }
+#ccr-sum .ccr-tip::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  position: absolute;
+  top: calc(50% - 5px);
+  left: -6px;
+  background: inherit;
+  transform: rotate(45deg);
+  border: solid #555;
+  border-width: 0 0 1px 1px;
+}
+#ccr-sum .ccr-tip.flip { transform: translate(-100%, -50%); }
+#ccr-sum .ccr-tip.flip::before { left: auto; right: -6px; transform: rotate(225deg); }
+#ccr-sum .ccr-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: center;
+  justify-items: center;
+}
+#ccr-sum .ccr-grid > :nth-child(3n+1) { justify-self: start; }
+#ccr-sum .ccr-players { margin: 12px 0 20px; row-gap: 10px; }
+#ccr-sum .ccr-name {
+  font-size: .92em;
+  max-width: 98%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#ccr-sum .ccr-avatar, #ccr-sum .ccr-score {
+  display: grid;
+  place-items: center;
+  width: var(--cell);
+  border-radius: 6px;
+}
+#ccr-sum .ccr-avatar { height: var(--cell); background: #e6e5e3; }
+#ccr-sum .ccr-avatar svg { height: 86%; width: 86%; }
+#ccr-sum .ccr-avatar.winner { box-shadow: inset 0 0 0 3px #81b64c; }
+#ccr-sum .ccr-score {
+  height: clamp(34px, 7.7cqw, 45px);
+  font-size: var(--number);
+  font-weight: 800;
+}
+#ccr-sum .ccr-score.w { background: #fff; color: #343331; }
+#ccr-sum .ccr-score.b { background: #333230; color: #fff; }
+#ccr-sum .ccr-players > :nth-last-child(-n+3) { margin-top: 5px; }
+#ccr-sum .ccr-advanced { border-block: 1px solid #3e3d3b; padding: 22px 0 12px; }
+#ccr-sum .ccr-advanced h3 {
+  text-align: center;
+  font: 800 var(--number)/1.35 "Open Sans", system-ui, sans-serif;
+  margin: 0 0 13px;
+  color: #fff;
+}
+#ccr-sum .ccr-advanced .ccr-grid { grid-auto-rows: var(--row); }
+#ccr-sum .ccr-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--icon);
+  width: var(--icon);
+  border-radius: 50%;
+  font: 1000 calc(var(--icon) * .81)/1 system-ui, sans-serif;
+  color: #fff;
+  letter-spacing: -.08em;
+  padding-right: .07em;
+}
+#ccr-sum .ccr-icon svg { width: 77%; height: 77%; margin-right: -.07em; }
+#ccr-sum .ccr-empty { color: #999896; }
+#ccr-sum .ccr-more {
+  width: 100%;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #c4c3c2;
+  font: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .55em;
+  margin-top: 6px;
+  padding: 10px 0;
+  cursor: pointer;
+}
+#ccr-sum .ccr-more svg { width: 1.35em; height: 1.35em; opacity: .7; }
+#ccr-sum .ccr-more:hover, #ccr-sum .ccr-arrow-toggle:hover { background: #ffffff10; color: white; }
+#ccr-sum #ccr-extra { font-size: .85em; }
+#ccr-sum #ccr-extra p, #ccr-sum .ccr-clock { color: #c4c3c2; font-weight: 500; line-height: 1.5; margin: 10px 0; }
+#ccr-sum .ccr-clock b { color: #fff; }
+#ccr-sum .ccr-cbars { margin-top: 12px; }
+#ccr-sum .ccr-cb { display: grid; grid-template-columns: 4em 1fr 4em; align-items: center; gap: 5px; }
+#ccr-sum .ccr-cb .track { height: 6px; border-radius: 4px; background: #464543; }
+#ccr-sum .ccr-cb i { display: block; border-radius: inherit; height: 100%; }
+#ccr-sum .ccr-cb em { text-align: right; font-style: normal; }
+#ccr-sum .ccr-classes { padding: 10px 0; border-bottom: 1px solid #3e3d3b; }
+#ccr-sum .ccr-cls {
+  display: grid;
+  grid-template-columns: 5fr 2fr 2fr 2fr 1fr;
+  min-height: var(--row);
+  align-items: center;
+  justify-items: center;
+}
+#ccr-sum .ccr-cls > span:first-child { color: #fff; justify-self: start; }
+#ccr-sum .ccr-cls b { color: inherit; font-size: var(--number); font-weight: 800; }
+#ccr-sum .ccr-inspect, #ccr-sum .ccr-result {
+  margin: 12px 0;
+  font-size: .9em;
+  overflow-wrap: anywhere;
+}
+#ccr-sum .ccr-inspect { background: #333230; border-radius: 6px; padding: 12px; }
+#ccr-sum .ccr-inspect-top, #ccr-sum .ccr-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+#ccr-sum .ccr-inspect-cls { padding: 2px 6px; border-radius: 4px; color: #282725; }
+#ccr-sum .ccr-inspect-meta { margin-left: auto; font-size: .88em; color: #ddd; }
+#ccr-sum .ccr-inspect-sub, #ccr-sum .ccr-sub { margin-top: 5px; font-size: .91em; font-weight: 500; color: #ccc; }
+#ccr-sum .ccr-evalbar { position: relative; border-radius: 4px; height: 16px; overflow: hidden; background: #4b4a49; }
+#ccr-sum .ccr-evalfill { height: 100%; background: #fff; }
+#ccr-sum .ccr-evaltxt { position: absolute; inset: 0; text-align: center; font: 700 12px/16px system-ui, sans-serif; }
+#ccr-sum .ccr-evaltxt b { background: #282725; padding: 0 5px; border-radius: 4px; }
+#ccr-sum .ccr-foot { font-size: 13px; color: #bdbcb9; margin-top: 16px; justify-content: space-between; }
+#ccr-sum .ccr-arrow-toggle { border: 1px solid #81b64c; color: #a7d57a; font: inherit; border-radius: 5px; padding: 7px 10px; cursor: pointer; background: transparent; }
+#ccr-sum .ccr-arrow-toggle.off { border-color: #666; color: #ccc; }
+@container (max-width: 340px) {
+  #ccr-sum .ccr-body { --number: 15px; font-size: 13px; }
+}
+
+/* The per-move dots, appended inside chess.com's own .node elements. */
+.node .ccr-mark {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 13px; height: 13px; padding: 0 1px; margin-left: 4px; border-radius: 999px;
+  font-size: 8px; font-weight: 900; line-height: 1; letter-spacing: -.05em; color: #fff;
+  vertical-align: middle; flex: none;
+  box-shadow: 0 1px 2px rgba(0,0,0,.45);
+  pointer-events: none;
+}
+.node.ccr-cur { outline: 1px solid #f5c451; outline-offset: -1px; border-radius: 4px; }
+
+/* The classification badge drawn on the board itself, the way chess.com's
+   own review does it: a coloured circle in the corner of the square the
+   move landed on. The layer lives on <body> with position:fixed and is
+   sized/positioned from the board's real rect in JS — chess.com's board
+   component re-renders (and may shadow-DOM) its children, so anything
+   appended inside it gets wiped or never paints. */
+#ccr-board-layer {
+  position: fixed; left: 0; top: 0; z-index: 99999;
+  pointer-events: none; overflow: visible;
+}
+#ccr-board-layer .ccr-badge {
+  position: absolute;
+  display: flex; align-items: center; justify-content: center;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--ccr-c, #81b64c);
+  color: #fff; font-weight: 900; line-height: 1; letter-spacing: -.04em;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  box-shadow: 0 1px 3px rgba(0,0,0,.55), 0 0 0 1.5px rgba(0,0,0,.28);
+  transition: background-color .15s linear;
+}
+#ccr-board-layer .ccr-badge.off { display: none; }
+/* Best-move arrow, drawn chess.com-style: thick translucent shaft with
+   a triangular head, in SVG so it scales with the board. */
+#ccr-board-layer .ccr-best-arrow {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  overflow: visible; pointer-events: none;
+}
+#ccr-board-layer .ccr-best-arrow .shaft {
+  stroke: rgba(129,182,76,.72); stroke-linecap: round;
+}
+#ccr-board-layer .ccr-best-arrow .head { fill: rgba(129,182,76,.88); }
+/* Second engine line: amber and thinner, underneath the top move. */
+#ccr-board-layer .ccr-best-arrow.second .shaft { stroke: rgba(245,164,65,.62); }
+#ccr-board-layer .ccr-best-arrow.second .head { fill: rgba(245,164,65,.82); }

@@ -12,16 +12,22 @@ on quick moves versus moves you thought through.
 3. Turn on **Developer mode**, choose **Load unpacked**, and select the folder
    containing `manifest.json`.
 4. Open a completed game on Chess.com or refresh an existing game tab.
+5. Select **AdiNalisis** beside **Analysis** in the top sidebar row. If you
+   updated an unpacked copy, reload it on the extensions page first.
 
 ## Read a report
 
-The report appears above the move list. Click the **Review** header to fold it.
+Switch back to **Analysis** to see the original move list. The extension's
+toolbar button reopens **AdiNalisis**.
 
 - **Game summary:** see the result, opening, accuracy, estimated game ratings
   and move classifications for both players. Ratings are estimates, not official
   Chess.com ratings.
-- **Clock verdict:** when move times are available, compare average win
-  probability lost in the under-5s, 5–15s and over-15s groups.
+- **Advanced Stats:** compare opening, tactics, strategy and endgame performance
+  for both sides. The icons summarize average win probability lost. These are
+  local estimates; a dash means there are no moves in that group.
+- **View All Stats:** see the numbers behind the icons and, when move times are
+  available, compare your losses in the under-5s, 5–15s and over-15s groups.
 - **Evaluation graph:** click or drag to jump to a move. The inspector follows
   the graph, move list and board navigation.
 - **Move inspector:** check the played move, time spent, win probability lost,
@@ -34,6 +40,7 @@ The report appears above the move list. Click the **Review** header to fold it.
 | Component | Role |
 |---|---|
 | `page.js` and `content.js` | Read the game, check for a completed result, and display the report in the sidebar. |
+| `content.css` | Style the AdiNalisis tab, responsive report, move badges and board annotations. |
 | `background.js` | Manage the offscreen document, relay analysis requests and clean up cached games. |
 | `offscreen.js` and `engine.js` | Parse the PGN and evaluate positions using up to six local Stockfish workers. |
 | `classify.js` and `openings.json` | Combine engine scores, tactical checks and opening names into move labels. |
@@ -64,13 +71,14 @@ sacrifice grading can throw `Invalid FEN: missing black king`.
 
 ## Screenshots
 
-Screenshots are pending. The `screenshots/` directory is reserved for the
-sidebar report, clock chart, board annotations and move inspector.
+[Preview AdiNalisis](screenshots/AdiNalisis.png) — the Opera Game analyzed
+by the extension in Brave, using a local test sidebar.
 
 ## Version history
 
-Use `main` for installation. Tag `v0.8.5` points to the current extension
-import. Earlier tags preserve reconstructed snapshots, not the original
+Use `main` for installation. Version `0.9.0` introduces the AdiNalisis tab.
+Tag `v0.8.5` points to the original working extension import. Earlier tags
+preserve reconstructed snapshots, not the original
 release history. Some differ only in documentation and metadata, and some
 are incomplete. For example, the `v0.1.0` snapshot lacks `classify.js`
 and its manifest says `0.8.5`. The original separate-tab iterations were

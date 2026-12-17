@@ -1,5 +1,4 @@
-// Content script. Injects the review into chess.com's own sidebar, next to the
-// move list, instead of opening a tab or floating a panel over the board.
+// Finished-game review in a dedicated AdiNalisis sidebar tab.
 //
 // Division of labour:
 //   content script  → finds the game, injects the UI, colours the moves
@@ -68,8 +67,7 @@
     return out.length ? out : null;
   }
 
-  const isFinished = (pgn) =>
-    !!pgn && ((pgn.match(/\[Result "([^"]*)"\]/) || [])[1] || '*') !== '*';
+  const isFinished = (pgn) => !!pgn && /^\[Result "(?:1-0|0-1|1\/2-1\/2)"\]/m.test(pgn);
 
   function toPgn(sans) {
     const parts = [];
@@ -191,7 +189,7 @@
 
     // Last resort: any leaf element whose whole text is a SAN token.
     return [...scope.querySelectorAll('span, div, button')]
-      .filter((n) => !n.children.length && SAN_RE.test(nodeSan(n)));
+      .filter((n) => !n.children.length && !n.closest('#ccr-sum') && SAN_RE.test(nodeSan(n)));
   }
 
   // chess.com numbers plies from 1 in data-node; trust that over DOM order.
@@ -205,274 +203,6 @@
     return scope.querySelector(
       'wc-simple-move-list, .move-list, .move-list-component, [class*="move-list"]'
     );
-  }
-
-  /* ----------------------------------------------------------------- css --- */
-
-  function style() {
-    if (document.getElementById('ccr-css')) return;
-    const el = document.createElement('style');
-    el.id = 'ccr-css';
-    el.textContent = `
-      #ccr-sum {
-        flex: 0 0 auto;
-        box-sizing: border-box;
-        width: 100%;
-        max-width: 100%;
-        /* Never eat the whole sidebar: the move list still has to fit. */
-        max-height: min(74vh, 860px);
-        overflow: auto;
-        overscroll-behavior: contain;
-        scrollbar-width: thin;
-        scrollbar-color: #4a4743 transparent;
-        margin: 0 0 8px;
-        padding: 9px 11px 11px;
-        border: 1px solid #3d3a37;
-        border-radius: 8px;
-        background: #262522;
-        color: #e8e6e3;
-        font: 12px/1.4 "Segoe UI", system-ui, sans-serif;
-        text-align: left;
-      }
-      #ccr-sum * { box-sizing: border-box; }
-
-      #ccr-sum .ccr-head { display: flex; align-items: baseline; gap: 8px; }
-      #ccr-sum .ccr-title {
-        font-weight: 800; letter-spacing: .3px; color: #f5c451;
-        text-transform: uppercase; font-size: 10.5px;
-      }
-      #ccr-sum .ccr-status { color: #9c9a97; font-size: 10.5px; margin-left: auto; }
-
-      #ccr-sum .ccr-result { margin: 6px 0 8px; }
-      #ccr-sum .ccr-winner { font-size: 14px; font-weight: 800; line-height: 1.2; }
-      #ccr-sum .ccr-sub {
-        color: #9c9a97; font-size: 10.5px; margin-top: 2px;
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-      }
-
-      /* Player cards side by side: ring on top, name, then stats. Compact
-         enough that both fit a narrow sidebar without truncating. */
-      #ccr-sum .ccr-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
-      #ccr-sum .ccr-card {
-        display: flex; flex-direction: column; align-items: center; text-align: center;
-        gap: 3px; min-width: 0;
-        padding: 7px 6px 6px; border-radius: 7px; background: #2c2b28;
-      }
-      #ccr-sum .ccr-ring {
-        position: relative; width: 42px; height: 42px; flex: none; border-radius: 50%;
-        background: conic-gradient(var(--col) calc(var(--pct) * 1%), #3d3a37 0);
-        display: grid; place-items: center;
-      }
-      #ccr-sum .ccr-ring::before {
-        content: ""; position: absolute; inset: 4px; border-radius: 50%; background: #2c2b28;
-      }
-      #ccr-sum .ccr-ring span {
-        position: relative; font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums;
-      }
-      #ccr-sum .ccr-meta { min-width: 0; width: 100%; }
-      #ccr-sum .ccr-who {
-        display: flex; align-items: baseline; justify-content: center; gap: 5px;
-        font-weight: 700; font-size: 11.5px;
-        white-space: nowrap; overflow: hidden;
-      }
-      #ccr-sum .ccr-who span { overflow: hidden; text-overflow: ellipsis; }
-      #ccr-sum .ccr-who em {
-        font-style: normal; font-weight: 500; color: #9c9a97; font-size: 10px; flex: none;
-      }
-      #ccr-sum .ccr-stats {
-        margin-top: 2px; display: grid; gap: 2px; width: 100%;
-        color: #9c9a97; font-size: 9.5px; line-height: 1.3;
-      }
-      #ccr-sum .ccr-stats > div {
-        display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
-        padding: 0 2px;
-      }
-      #ccr-sum .ccr-stats span {
-        font-size: 8.5px; text-transform: uppercase; letter-spacing: .4px; color: #8b8884;
-      }
-      #ccr-sum .ccr-stats b { color: #e8e6e3; font-variant-numeric: tabular-nums; white-space: nowrap; }
-
-      /* The differentiator: how much the clock is costing you. */
-      #ccr-sum .ccr-clock {
-        display: none; margin-top: 8px; padding: 7px 9px; border-radius: 6px;
-        background: #2c2b28; border-left: 2px solid #f5c451;
-        color: #cfcdc9; font-size: 10.5px; line-height: 1.45;
-      }
-      #ccr-sum .ccr-clock.on { display: block; }
-      #ccr-sum .ccr-clock b { color: #f5c451; }
-      #ccr-sum .ccr-cbars { margin-top: 6px; display: grid; gap: 3px; }
-      #ccr-sum .ccr-cb { display: flex; align-items: center; gap: 6px; font-size: 9.5px; }
-      #ccr-sum .ccr-cb span { width: 46px; flex: none; color: #9c9a97; }
-      #ccr-sum .ccr-cb .track {
-        flex: 1; height: 5px; border-radius: 3px; background: #3d3a37; overflow: hidden;
-      }
-      #ccr-sum .ccr-cb .track i { display: block; height: 100%; border-radius: 3px; }
-      #ccr-sum .ccr-cb em {
-        width: 30px; flex: none; text-align: right; font-style: normal;
-        font-variant-numeric: tabular-nums; color: #cfcdc9;
-      }
-
-      #ccr-sum .ccr-foot {
-        margin-top: 8px; padding-top: 6px; border-top: 1px solid #3d3a37;
-        color: #7d7a76; font-size: 9.5px;
-        display: flex; align-items: center; gap: 6px;
-      }
-      #ccr-sum .ccr-foot span { margin-left: auto; }
-      #ccr-sum .ccr-foot-right { display: flex; align-items: center; gap: 8px; }
-      #ccr-sum .ccr-arrow-toggle {
-        background: #3d3a37; color: #e8e6e3; border: 1px solid #5a564f; border-radius: 999px;
-        font: inherit; font-size: 9.5px; padding: 1px 8px; cursor: pointer;
-      }
-      #ccr-sum .ccr-arrow-toggle:hover { border-color: #f5c451; }
-      #ccr-sum .ccr-arrow-toggle.off { opacity: .5; }
-
-      /* Collapse the report when the sidebar needs the room. */
-      #ccr-sum.collapsed .ccr-body { display: none; }
-      #ccr-sum .ccr-head { cursor: pointer; user-select: none; }
-      #ccr-sum .ccr-fold {
-        color: #9c9a97; font-size: 9px; line-height: 1;
-        transition: transform .15s ease;
-      }
-      #ccr-sum.collapsed .ccr-fold { transform: rotate(-90deg); }
-
-      /* Eval bar + graph: the scrubber, same idea as chess.com's review. */
-      #ccr-sum .ccr-evalwrap { position: relative; }
-      #ccr-sum .ccr-evalbar {
-        position: relative; height: 14px; border-radius: 3px; overflow: hidden;
-        background: #3a3733; border: 1px solid #00000040;
-      }
-      #ccr-sum .ccr-evalfill {
-        position: absolute; left: 0; top: 0; bottom: 0; width: 50%;
-        background: #e8e6e3; transition: width .18s ease;
-      }
-      #ccr-sum .ccr-evaltxt {
-        position: absolute; inset: 0; display: grid; place-items: center;
-        font-size: 9.5px; font-weight: 800; line-height: 1;
-        font-variant-numeric: tabular-nums; pointer-events: none;
-      }
-      #ccr-sum .ccr-evaltxt b {
-        padding: 1px 5px; border-radius: 3px; color: #f2f0ed;
-        background: #14130fd0; box-shadow: 0 0 0 1px #00000040;
-      }
-      #ccr-sum .ccr-graph {
-        display: block; width: 100%; height: 52px; margin-top: 5px;
-        border-radius: 4px; background: #1c1b19; cursor: pointer; touch-action: none;
-      }
-      #ccr-sum .ccr-tip {
-        position: absolute; top: -2px; transform: translate(-50%, -100%);
-        padding: 2px 6px; border-radius: 4px; background: #14130f;
-        border: 1px solid #3d3a37; color: #e8e6e3; font-size: 10px;
-        white-space: nowrap; opacity: 0; pointer-events: none;
-        transition: opacity .1s; z-index: 5;
-      }
-      #ccr-sum .ccr-tip.on { opacity: 1; }
-
-      /* Current-move inspector: what was played on the position shown, how
-         much it cost, how long it took, and what the engine wanted instead. */
-      #ccr-sum .ccr-inspect {
-        margin-top: 6px; padding: 6px 8px; min-height: 34px;
-        border: 1px solid #3d3a37; border-radius: 5px; background: #2b2926;
-      }
-      #ccr-sum .ccr-inspect-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
-      #ccr-sum .ccr-inspect-move { font-weight: 800; font-size: 11px; color: #f2f0ed; white-space: nowrap; }
-      #ccr-sum .ccr-inspect-cls {
-        display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; flex: none;
-        border-radius: 999px; color: #fff; font-size: 9px; font-weight: 800; white-space: nowrap;
-      }
-      #ccr-sum .ccr-inspect-meta {
-        margin-left: auto; color: #cfcdc9; font-size: 9.5px; text-align: right;
-        font-variant-numeric: tabular-nums; white-space: nowrap;
-      }
-      #ccr-sum .ccr-inspect-sub {
-        margin-top: 3px; color: #9c9a97; font-size: 10px; line-height: 1.35;
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-      }
-
-      /* Classification table: two compact columns (good moves left, the
-         rest right), White/Black count columns aligned under the W/B head. */
-      #ccr-sum .ccr-cls-head {
-        display: flex; align-items: baseline; gap: 8px; margin: 10px 0 4px;
-        padding-bottom: 3px; border-bottom: 1px solid #3d3a37;
-        color: #9c9a97; font-size: 9.5px; text-transform: uppercase; letter-spacing: .4px;
-      }
-      #ccr-sum .ccr-cls-cols { margin-left: auto; display: flex; gap: 9px; flex: none; }
-      #ccr-sum .ccr-cls-cols b { width: 16px; text-align: center; font-weight: 700; }
-      #ccr-sum .ccr-classes {
-        display: grid; grid-auto-flow: column;
-        grid-template-rows: repeat(6, auto); grid-template-columns: 1fr 1fr;
-        gap: 1px 14px;
-      }
-      #ccr-sum .ccr-cls {
-        display: flex; align-items: center; gap: 5px;
-        padding: 2.5px 0; font-size: 10.5px; min-width: 0;
-        border-bottom: 1px solid #ffffff08;
-      }
-      #ccr-sum .ccr-cls i {
-        display: grid; place-items: center; min-width: 16px; height: 13px; padding: 0 2px; flex: none;
-        border-radius: 4px; color: #fff; font-style: normal;
-        font-size: 7.5px; font-weight: 900; letter-spacing: -.04em;
-      }
-      #ccr-sum .ccr-cls span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      #ccr-sum .ccr-n {
-        margin-left: auto; flex: none; display: flex; gap: 9px;
-      }
-      #ccr-sum .ccr-n b {
-        width: 16px; text-align: center; font-weight: 700;
-        font-variant-numeric: tabular-nums; color: #8b8884;
-      }
-      #ccr-sum .ccr-n b.has { color: #e8e6e3; }
-      #ccr-sum .ccr-cls.zero { opacity: .4; }
-
-      #ccr-sum .ccr-note { color: #9c9a97; font-size: 10.5px; line-height: 1.45; }
-
-      /* The per-move dots, appended inside chess.com's own .node elements. */
-      .node .ccr-mark {
-        display: inline-flex; align-items: center; justify-content: center;
-        min-width: 13px; height: 13px; padding: 0 1px; margin-left: 4px; border-radius: 999px;
-        font-size: 8px; font-weight: 900; line-height: 1; letter-spacing: -.05em; color: #fff;
-        vertical-align: middle; flex: none;
-        box-shadow: 0 1px 2px rgba(0,0,0,.45);
-        pointer-events: none;
-      }
-      .node.ccr-cur { outline: 1px solid #f5c451; outline-offset: -1px; border-radius: 4px; }
-
-      /* The classification badge drawn on the board itself, the way chess.com's
-         own review does it: a coloured circle in the corner of the square the
-         move landed on. The layer lives on <body> with position:fixed and is
-         sized/positioned from the board's real rect in JS — chess.com's board
-         component re-renders (and may shadow-DOM) its children, so anything
-         appended inside it gets wiped or never paints. */
-      #ccr-board-layer {
-        position: fixed; left: 0; top: 0; z-index: 99999;
-        pointer-events: none; overflow: visible;
-      }
-      #ccr-board-layer .ccr-badge {
-        position: absolute;
-        display: flex; align-items: center; justify-content: center;
-        transform: translate(-50%, -50%);
-        border-radius: 50%;
-        background: var(--ccr-c, #81b64c);
-        color: #fff; font-weight: 900; line-height: 1; letter-spacing: -.04em;
-        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-        box-shadow: 0 1px 3px rgba(0,0,0,.55), 0 0 0 1.5px rgba(0,0,0,.28);
-        transition: background-color .15s linear;
-      }
-      #ccr-board-layer .ccr-badge.off { display: none; }
-      /* Best-move arrow, drawn chess.com-style: thick translucent shaft with
-         a triangular head, in SVG so it scales with the board. */
-      #ccr-board-layer .ccr-best-arrow {
-        position: absolute; inset: 0; width: 100%; height: 100%;
-        overflow: visible; pointer-events: none;
-      }
-      #ccr-board-layer .ccr-best-arrow .shaft {
-        stroke: rgba(129,182,76,.72); stroke-linecap: round;
-      }
-      #ccr-board-layer .ccr-best-arrow .head { fill: rgba(129,182,76,.88); }
-      /* Second engine line: amber and thinner, underneath the top move. */
-      #ccr-board-layer .ccr-best-arrow.second .shaft { stroke: rgba(245,164,65,.62); }
-      #ccr-board-layer .ccr-best-arrow.second .head { fill: rgba(245,164,65,.82); }
-    `;
-    document.head.appendChild(el);
   }
 
   /* --------------------------------------------------------------- state --- */
@@ -497,8 +227,8 @@
   };
 
   const CLASS_ORDER = [
-    'brilliant', 'great', 'forced', 'best', 'excellent', 'good',
-    'book', 'inaccuracy', 'mistake', 'miss', 'blunder',
+    'brilliant', 'great', 'forced', 'book', 'best', 'excellent', 'good',
+    'inaccuracy', 'mistake', 'miss', 'blunder',
   ];
 
   // Same table as classify.js (a content script can't import ES modules), used
@@ -535,15 +265,6 @@
     return RATING_CURVE[RATING_CURVE.length - 1][1];
   }
 
-  const ringColor = (acc) => {
-    if (acc == null) return '#3d3a37';
-    if (acc >= 90) return '#81b64c';
-    if (acc >= 80) return '#95b776';
-    if (acc >= 70) return '#f7c631';
-    if (acc >= 60) return '#ffa459';
-    return '#fa412d';
-  };
-
   function playerOf(color) {
     const p = state.payload && state.payload.players;
     if (!p) return {};
@@ -557,8 +278,12 @@
     return color === (state.payload.bottomColor === 'b' ? 'b' : 'w') ? b : t;
   }
 
-  const playerName = (color) =>
-    playerOf(color).username || playerOf(color).name || (color === 'w' ? 'White' : 'Black');
+  function playerName(color) {
+    const player = playerOf(color);
+    const side = color === 'w' ? 'White' : 'Black';
+    const header = state.payload?.pgn?.match(new RegExp(`^\\[${side} "([^"]+)"\\]`, 'm'));
+    return player.username || player.name || header?.[1] || side;
+  }
 
   const playerRating = (color) => {
     const r = playerOf(color).rating ?? playerOf(color).score;
@@ -592,41 +317,148 @@
 
   /* ------------------------------------------------------------- summary --- */
 
+  // Keep the native move list mounted: graph seeks use its actual click handlers.
+  // Match the top row by its neighbours, not the second "Analysis" engine switch.
+  function findTabRow(host) {
+    const name = (node) => (node.getAttribute('aria-label') || node.textContent)
+      .replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '').trim();
+    const candidates = host.querySelectorAll('button, a, [role="tab"], [aria-label], span, div, li, label, [class*="tab"]');
+    let alternative;
+    for (const node of candidates) {
+      if (node.closest('#ccr-sum, #ccr-tab, #ccr-fallback, .move-list, wc-simple-move-list') ||
+          !/^analysis$/i.test(name(node))) continue;
+      for (let item = node; item && item !== host; item = item.parentElement) {
+        const row = item.parentElement;
+        if (row === host || !row) break;
+        const peers = [...row.children].filter((n) => n !== item && n.id !== 'ccr-tab');
+        if (peers.some((n) => /^(new game|games|players|play|game review)$/i.test(name(n)))) {
+          return { row, item };
+        }
+        if (!alternative && peers.length && row.matches('[role="tablist"], nav, [class*="tabs"]')) {
+          alternative = { row, item };
+        }
+      }
+    }
+    return alternative;
+  }
+
+  let tabs = null;
+  let reviewOpen = false;
+  const chartIcon = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <rect x="2" y="14" width="5" height="8" rx="1.4"/><rect x="9.5" y="8" width="5" height="14" rx="1.4"/>
+    <rect x="17" y="2" width="5" height="20" rx="1.4"/></svg>`;
+
+  function layoutTab() {
+    if (!tabs) return;
+    const { host, row, panel, item } = tabs;
+    const top = row.getBoundingClientRect().bottom - host.getBoundingClientRect().top + host.scrollTop - host.clientTop;
+    panel.style.top = `${Math.max(0, top)}px`;
+    const height = item.getBoundingClientRect().height;
+    if (height) tabs.button.style.height = `${height}px`;
+    if (reviewOpen && state.marks) drawGraph(panel);
+  }
+
+  function applySelection() {
+    const { row, panel, button, item } = tabs;
+    row.toggleAttribute('data-ccr-open', reviewOpen);
+    button.setAttribute('aria-selected', String(reviewOpen));
+    if (row.id === 'ccr-fallback') item.setAttribute('aria-selected', String(!reviewOpen));
+    panel.hidden = !reviewOpen;
+    layoutTab();
+  }
+
+  function selectReview(open) {
+    reviewOpen = open;
+    if (!tabs) return;
+    applySelection();
+    if (open) paint();
+  }
+
+  function unmountTab() {
+    if (!tabs) return;
+    const { host, row, panel, button, observer, events } = tabs;
+    events.abort();
+    observer.disconnect();
+    button.remove();
+    panel.remove();
+    row.removeAttribute('data-ccr-open');
+    row.removeAttribute('data-ccr-row');
+    if (row.id === 'ccr-fallback') row.remove();
+    host.removeAttribute('data-ccr-host');
+    tabs = null;
+  }
+
   function ensureSummary() {
-    let el = document.getElementById('ccr-sum');
-    if (el && el.isConnected) return el;
+    const host = sidebar() || listContainer()?.parentElement;
+    if (!host) { unmountTab(); return null; }
+    if (tabs && tabs.host === host && tabs.button.isConnected && tabs.panel.isConnected &&
+        tabs.row.contains(tabs.item) && tabs.button.previousElementSibling === tabs.item &&
+        (tabs.row.id !== 'ccr-fallback' || !findTabRow(host))) return tabs.panel;
 
-    const sb = sidebar();
-    const list = listContainer();
-    const host = (list && list.parentElement) || sb;
-    if (!host) return null;
-
-    style();
-    el = document.createElement('div');
-    el.id = 'ccr-sum';
-    el.innerHTML = `
-      <div class="ccr-head">
-        <span class="ccr-title">Review</span>
-        <span class="ccr-status">waiting…</span>
-        <span class="ccr-fold">▾</span>
-      </div>
-      <div class="ccr-body"></div>`;
-
-    // Put it directly above the move list so it reads as part of the panel.
-    if (list && list.parentElement) list.parentElement.insertBefore(el, list);
-    else host.insertBefore(el, host.firstChild);
-
-    // Best-arrow toggle lives in the footer, which is rebuilt on sig change;
-    // delegate so the listener survives rebuilds.
-    el.addEventListener('click', (e) => {
-      const b = e.target.closest && e.target.closest('.ccr-arrow-toggle');
-      if (!b) return;
-      state.showArrow = !state.showArrow;
-      b.classList.toggle('off', !state.showArrow);
-      paintBoardIcon();
+    unmountTab();
+    // A framework may replace a sidebar with a clone, including our old markup.
+    host.querySelectorAll('#ccr-tab, #ccr-sum, #ccr-fallback').forEach((el) => el.remove());
+    let native = findTabRow(host);
+    if (!native) {
+      // Some post-game layouts only expose a move list.
+      const row = document.createElement('div');
+      row.id = 'ccr-fallback';
+      row.setAttribute('role', 'tablist');
+      row.innerHTML = '<button type="button" role="tab">Analysis</button>';
+      host.prepend(row);
+      native = { row, item: row.firstElementChild };
+    }
+    const { row, item } = native;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.id = 'ccr-tab';
+    button.setAttribute('role', 'tab');
+    button.setAttribute('aria-controls', 'ccr-sum');
+    button.innerHTML = `${chartIcon}<span>AdiNalisis</span>`;
+    const panel = document.createElement('section');
+    panel.id = 'ccr-sum';
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', 'ccr-tab');
+    panel.tabIndex = 0;
+    panel.innerHTML = '<div class="ccr-status" role="status"></div><div class="ccr-body"></div>';
+    if (getComputedStyle(host).position === 'static') host.setAttribute('data-ccr-host', '');
+    row.setAttribute('data-ccr-row', getComputedStyle(row).display.includes('grid') ? 'grid' : 'flex');
+    item.after(button);
+    host.append(panel);
+    const observer = new ResizeObserver(layoutTab);
+    const events = new AbortController();
+    tabs = { host, row, item, button, panel, observer, events };
+    observer.observe(host);
+    observer.observe(row);
+    observer.observe(item);
+    row.addEventListener('click', (e) => {
+      if (button.contains(e.target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        selectReview(true);
+      } else if (reviewOpen) selectReview(false);
+    }, { capture: true, signal: events.signal });
+    panel.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { selectReview(false); button.focus(); }
     });
-
-    return el;
+    panel.addEventListener('click', (e) => {
+      const arrow = e.target.closest('.ccr-arrow-toggle');
+      if (arrow) {
+        state.showArrow = !state.showArrow;
+        arrow.classList.toggle('off', !state.showArrow);
+        arrow.setAttribute('aria-pressed', String(state.showArrow));
+        paintBoardIcon();
+      }
+      const stats = e.target.closest('.ccr-more');
+      if (stats) {
+        const extra = panel.querySelector('#ccr-extra');
+        extra.hidden = !extra.hidden;
+        stats.setAttribute('aria-expanded', String(!extra.hidden));
+        setText(stats.querySelector('span'), extra.hidden ? 'View All Stats' : 'Show Less');
+      }
+    });
+    applySelection();
+    return panel;
   }
 
   // Writing textContent/innerHTML with an unchanged value still creates DOM
@@ -673,30 +505,20 @@
     const el = ensureSummary();
     if (!el) return;
 
-    const head = el.querySelector('.ccr-head');
-    if (head && !head.dataset.wired) {
-      head.dataset.wired = '1';
-      head.addEventListener('click', () => el.classList.toggle('collapsed'));
-    }
-
     const status = el.querySelector('.ccr-status');
-    if (state.status === 'analyzing') {
-      const pct = state.total ? Math.round((state.done / state.total) * 100) : 0;
-      setText(status, `analyzing ${pct}%`);
-    } else if (state.status === 'done') {
-      setText(status, state.marks ? `${state.marks.length} moves` : 'done');
-    } else if (state.status === 'error') {
-      setText(status, state.error || 'failed');
-    } else {
-      setText(status, 'waiting…');
+    status.hidden = state.status === 'done';
+    if (!state.marks || !state.labels) {
+      const pct = state.total ? Math.round(100 * state.done / state.total) : 0;
+      status.toggleAttribute('data-progress', state.status === 'analyzing');
+      status.style.setProperty('--done', `${pct}%`);
+      setText(status, state.status === 'error' ? state.error || 'Analysis failed' :
+        state.status === 'analyzing' ? `Analyzing game… ${pct}%` : 'Preparing game review…');
+      return;
     }
-
-    if (!state.marks || !state.labels) return;
-
     renderBody(el);
     decorate();
     syncCur(el);
-    drawGraph(el);
+    if (reviewOpen) drawGraph(el);
     updateEvalBar(el);
     updateInspector(el);
     markCur(el);
@@ -720,19 +542,16 @@
     if (body.dataset.sig !== sig) {
       body.dataset.sig = sig;
       body.innerHTML = `
-        ${resultHtml()}
         <div class="ccr-evalwrap">
-          <div class="ccr-evalbar">
-            <div class="ccr-evalfill"></div>
-            <span class="ccr-evaltxt"><b>0.0</b></span>
-          </div>
-          <canvas class="ccr-graph" width="300" height="52"></canvas>
+          <canvas class="ccr-graph" role="slider" tabindex="0" aria-label="Game evaluation by move" aria-valuemin="0" aria-valuemax="${state.marks.length}"></canvas>
           <div class="ccr-tip"></div>
         </div>
-        <div class="ccr-inspect" aria-live="polite"></div>
+        <div class="ccr-inspect" aria-live="polite" hidden></div>
         ${cardsHtml()}
-        ${clockHtml()}
+        ${advancedHtml()}
         ${classesHtml()}
+        ${resultHtml()}
+        <div class="ccr-evalbar"><div class="ccr-evalfill"></div><span class="ccr-evaltxt"><b>0.0</b></span></div>
         ${footHtml()}`;
       wireGraph(el);
     }
@@ -750,55 +569,118 @@
     </div>`;
   }
 
+  const sides = ['w', 'b'];
+  const columns = (render) => sides.map(render).join('');
+  const pawn = `<svg viewBox="0 0 64 72" aria-hidden="true">
+    <path fill="#aaa8a5" d="M22 24a13 13 0 1 1 20 0c0 3 6 4 6 8 0 2-2 3-6 4 0 13 13 17 13 25 0 8-46 8-46 0 0-8 13-12 13-25-4-1-6-2-6-4 0-4 6-5 6-8Z"/>
+    <path fill="#888683" d="M35 3q12 11 0 21l8 6q-8 5-23 4l13 3c1 12-6 21-19 18-22 17 40 14 41 6 0-8-13-12-13-25 13-3 1-9 0-12Q51 9 35 3Z"/>
+    <ellipse fill="#d5d3d0" cx="26" cy="12" rx="4" ry="7" transform="rotate(36 26 12)"/></svg>`;
+
   function cardsHtml() {
-    const card = (color) => {
-      const acc = accuracyOf(color);
-      const rating = playerRating(color);
-      const est = estRating(acc);
-      const loss = avgLossOf(color);
-      const best = countsFor(color).best || 0;
-      const pct = acc == null ? 0 : Math.max(0, Math.min(100, acc));
-      return `<div class="ccr-card">
-        <div class="ccr-ring" style="--pct:${pct.toFixed(1)};--col:${ringColor(acc)}">
-          <span>${acc == null ? '–' : acc.toFixed(1)}</span>
-        </div>
-        <div class="ccr-meta">
-          <div class="ccr-who"><span>${esc(playerName(color))}</span>${
-            rating != null ? `<em>${rating}</em>` : ''
-          }</div>
-          <div class="ccr-stats" title="Game rating is estimated from accuracy · loss is the average win chance given up per move">
-            <div><span>Game rating</span><b>${est == null ? '–' : est}</b></div>
-            <div><span>Loss / move</span><b>${loss == null ? '–' : loss.toFixed(1) + '%'} · best ${best}</b></div>
-          </div>
-        </div>
-      </div>`;
+    const winner = rawResult() === '1-0' ? 'w' : rawResult() === '0-1' ? 'b' : null;
+    const name = (side) => {
+      const rating = playerRating(side);
+      const title = `${playerName(side)}${rating == null ? '' : ` (${rating})`}`;
+      return `<span class="ccr-name" title="${esc(title)}">${esc(playerName(side))}</span>`;
     };
-    return `<div class="ccr-cards">${card('w')}${card('b')}</div>`;
+    const avatar = (side) => `<span class="ccr-avatar${side === winner ? ' winner' : ''}"
+      title="${side === 'w' ? 'White' : 'Black'}${side === winner ? ' · Winner' : ''}">${pawn}</span>`;
+    const score = (format) => columns((side) => {
+      const acc = accuracyOf(side);
+      return `<b class="ccr-score ${side}">${acc == null ? '–' : format(acc)}</b>`;
+    });
+    return `<div class="ccr-players ccr-grid">
+      <span></span>${columns(name)}
+      <span>Players</span>${columns(avatar)}
+      <span>Accuracy</span>${score((a) => a.toFixed(1))}
+      <span title="Estimated from accuracy">Game Rating</span>${score(estRating)}
+    </div>`;
+  }
+
+  // The display icons are independent of the classifier's portable text symbols.
+  const glyphs = {
+    best: 'M12 1 15 8.3 23 9 17 14.3 18.8 22 12 17.8 5.2 22 7 14.3 1 9 9 8.3Z',
+    book: 'M1 4Q6 2 11.3 5V21Q6 18 1 19ZM23 4Q18 2 12.7 5V21Q18 18 23 19Z',
+    excellent: 'M2 10H6V21H2ZM7 10Q12 6 12 2C16 1 16 5 15 9H20Q23 9 22 12L20 19Q20 21 17 21H11L7 20Z',
+    good: 'M1 12 5 8 10 13 19 3 23 7 10 21Z',
+    miss: 'M3 7 7 3 12 8 17 3 21 7 16 12 21 17 17 21 12 16 7 21 3 17 8 12Z',
+  };
+  function classIcon(key, title = '') {
+    const label = state.labels[key];
+    if (!label) return '<span class="ccr-empty" title="No moves in this group">–</span>';
+    const icon = glyphs[key]
+      ? `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${glyphs[key]}"/></svg>`
+      : label.sym;
+    return `<span class="ccr-icon" style="background:${label.color}" title="${esc(title || label.label)}">${icon}</span>`;
+  }
+
+  // Local estimates only. Phase comes from the opening book and remaining
+  // non-pawn material. Checks, promotions and captures form a separate sample.
+  function groupMoves() {
+    const values = { q: 9, r: 5, b: 3, n: 3 };
+    const fen = state.payload?.pgn?.match(/^\[FEN "([^ ]+)/m)?.[1];
+    let material = fen ? [...fen.toLowerCase()].reduce((s, p) => s + (values[p] || 0), 0) : 62;
+    const groups = { Opening: [], Tactics: [], Strategy: [], Endgame: [] };
+    state.marks.forEach((move, i) => {
+      const tactical = move.captured || /[x+#=]/.test(move.san || '');
+      if (tactical) groups.Tactics.push(move);
+      if (material <= 20) groups.Endgame.push(move);
+      else if (!fen && (i < 16 || move.opening)) groups.Opening.push(move);
+      else if (!tactical) groups.Strategy.push(move);
+      material -= values[move.captured] || 0;
+      material += values[move.uci?.[4]] || 0;
+    });
+    return groups;
+  }
+
+  function advancedHtml() {
+    const groups = groupMoves();
+    const grade = (loss) => loss < 1 ? 'best' : loss < 3.5 ? 'excellent' :
+      loss < 7 ? 'good' : loss < 10 ? 'inaccuracy' : loss < 20 ? 'mistake' : 'blunder';
+    const details = [];
+    const rows = Object.entries(groups).map(([name, moves]) => {
+      const numbers = [];
+      const icons = columns((side) => {
+        const sample = moves.filter((m) => m.color === side);
+        const loss = sample.length ? sample.reduce((n, m) => n + m.loss, 0) / sample.length : null;
+        const value = loss == null ? '–' : `${loss.toFixed(1)}%`;
+        numbers.push(`<b>${value}</b>`);
+        return classIcon(loss == null ? null : grade(loss), `${playerName(side)} · ${sample.length} moves · ${value} average loss`);
+      });
+      details.push(`<span>${name}</span>${numbers.join('')}`);
+      return `<span>${name}</span>${icons}`;
+    }).join('');
+    return `<section class="ccr-advanced">
+      <h3>Advanced Stats</h3>
+      <div class="ccr-grid">${rows}</div>
+      <button class="ccr-more" type="button" aria-expanded="false" aria-controls="ccr-extra">${chartIcon}<span>View All Stats</span></button>
+      <div id="ccr-extra" hidden>
+        <div class="ccr-grid"><span>Avg. win % lost</span><b>White</b><b>Black</b>
+        ${details.join('')}<span>All moves</span>${columns((side) => `<b>${avgLossOf(side)?.toFixed(1) ?? '–'}%</b>`)}</div>
+        <p>Estimated from win probability lost per move. Tactics includes captures, checks and promotions. A dash means no moves in that group.</p>
+        ${clockHtml()}
+      </div>
+    </section>`;
   }
 
   function classesHtml() {
-    const cw = countsFor('w');
-    const cb = countsFor('b');
-    const rows = CLASS_ORDER.map((k) => {
-      const c = state.labels[k];
-      if (!c) return '';
-      const nw = cw[k] || 0;
-      const nb = cb[k] || 0;
-      const zero = !nw && !nb;
-      return `<div class="ccr-cls${zero ? ' zero' : ''}" title="${esc(c.label)}">
-        <i style="background:${c.color}">${c.sym}</i>
-        <span>${esc(c.label)}</span>
-        <span class="ccr-n"><b class="${nw ? 'has' : ''}">${nw}</b><b class="${nb ? 'has' : ''}">${nb}</b></span>
+    const white = countsFor('w');
+    const black = countsFor('b');
+    const rows = CLASS_ORDER.map((key) => {
+      const label = state.labels[key];
+      if (!label) return '';
+      return `<div class="ccr-cls" style="color:${label.color}">
+        <span>${esc(label.label)}</span>
+        <b title="White">${white[key] || 0}</b>${classIcon(key)}<b title="Black">${black[key] || 0}</b>
       </div>`;
     }).join('');
-    return `<div class="ccr-cls-head"><span>Move quality</span><span class="ccr-cls-cols" title="White / Black"><b>W</b><b>B</b></span></div>
-      <div class="ccr-classes">${rows}</div>`;
+    return `<section class="ccr-classes" aria-label="Move quality, White and Black">${rows}</section>`;
   }
 
   function footHtml() {
     const depth = state.depth || 17;
     const n = state.marks ? state.marks.length : 0;
-    return `<div class="ccr-foot">${n} plies · depth ${depth}<span class="ccr-foot-right"><button type="button" class="ccr-arrow-toggle${state.showArrow ? '' : ' off'}" title="Show the engine's top 2 moves as arrows on the board">Best arrows</button>Stockfish 17 lite · local</span></div>`;
+    return `<div class="ccr-foot"><span>${n} plies · depth ${depth}<br>Stockfish 17 lite · local</span><button type="button" aria-pressed="${state.showArrow}" class="ccr-arrow-toggle${state.showArrow ? '' : ' off'}" title="Show the engine's top 2 moves as arrows on the board">Best arrows</button></div>`;
   }
 
   const BAD = ['inaccuracy', 'miss', 'mistake', 'blunder'];
@@ -1217,10 +1099,10 @@
   function drawGraph(el) {
     const cv = el.querySelector('.ccr-graph');
     const evals = state.evals;
-    if (!cv || !evals || !evals.length) return;
+    if (!cv || !evals || !evals.length || el.hidden) return;
 
     const w = cv.clientWidth || 300;
-    const h = 52;
+    const h = cv.clientHeight || 88;
     const dpr = window.devicePixelRatio || 1;
 
     // Resizing a canvas clears it, so only do it when the size actually moved.
@@ -1239,51 +1121,40 @@
     const x = (i) => (n ? (i / n) * w : 0);
     const y = (win) => h - (win / 100) * h;
 
-    ctx.fillStyle = '#151412';
+    cv.setAttribute('aria-valuenow', String(state.cur));
+    cv.setAttribute('aria-valuetext', `${plyLabel(state.cur)} · ${evals[state.cur]?.text || '–'}`);
+    ctx.fillStyle = '#4b4a49';
     ctx.fillRect(0, 0, w, h);
-
     ctx.beginPath();
     ctx.moveTo(0, h);
-    evals.forEach((e, i) => ctx.lineTo(x(i), y(e ? e.win : 50)));
-    ctx.lineTo(w, h);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(232,230,227,.75)';
-    ctx.fill();
-
-    ctx.beginPath();
-    evals.forEach((e, i) => {
-      const px = x(i);
-      const py = y(e ? e.win : 50);
-      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
-    });
-    ctx.strokeStyle = '#f5c451';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    // Dots on the moves worth looking at.
-    const DOTS = ['brilliant', 'great', 'inaccuracy', 'mistake', 'miss', 'blunder'];
-    const step = w / Math.max(1, n);
-    if (step >= 4) {
-      (state.marks || []).forEach((m, i) => {
-        if (!DOTS.includes(m.cls)) return;
-        const e = evals[i + 1];
-        if (!e) return;
-        const label = state.labels && state.labels[m.cls];
-        ctx.beginPath();
-        ctx.arc(x(i + 1), y(e.win), 2.2, 0, Math.PI * 2);
-        ctx.fillStyle = label ? label.color : '#f5c451';
-        ctx.fill();
-      });
+    ctx.lineTo(0, y(evals[0]?.win ?? 50));
+    for (let i = 1; i <= n; i++) {
+      const mid = (x(i - 1) + x(i)) / 2;
+      const prev = y(evals[i - 1]?.win ?? 50);
+      const next = y(evals[i]?.win ?? 50);
+      ctx.bezierCurveTo(mid, prev, mid, next, x(i), next);
     }
+    ctx.lineTo(w, h);
+    ctx.fillStyle = '#fff';
+    ctx.fill();
+    ctx.fillStyle = 'rgba(147,146,144,.58)';
+    ctx.fillRect(0, Math.round(h / 2) - 1, w, 2);
 
-    // Playhead.
-    const px = x(Math.min(state.cur, n));
-    ctx.beginPath();
-    ctx.moveTo(px, 0);
-    ctx.lineTo(px, h);
-    ctx.strokeStyle = 'rgba(245,196,81,.95)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    const radius = Math.max(2.4, Math.min(5, w / 105, w / Math.max(1, n) * .48));
+    state.marks.forEach((m, i) => {
+      if (!BAD.includes(m.cls) && !['brilliant', 'great', 'book'].includes(m.cls)) return;
+      if (m.cls === 'book' && state.marks[i + 1]?.cls === 'book') return;
+      const ev = evals[i + 1];
+      if (!ev) return;
+      ctx.beginPath();
+      ctx.arc(x(i + 1), y(ev.win), radius, 0, Math.PI * 2);
+      ctx.fillStyle = m.cls === 'great' ? '#008cc5' : state.labels[m.cls].color;
+      ctx.fill();
+    });
+    if (state.cur > 0 && state.cur < n) {
+      ctx.fillStyle = 'rgba(136,136,135,.85)';
+      ctx.fillRect(x(state.cur) - 1, 0, 2, h);
+    }
   }
 
   function wireGraph(el) {
@@ -1304,15 +1175,19 @@
       if (!state.evals || !state.evals.length) return;
       const ply = plyFromEvent(e);
       const ev = state.evals[ply];
-      tip.textContent = `${plyLabel(ply)} · ${ev ? ev.text : '–'}`;
+      setText(tip, ev?.text || '–');
       const r = cv.getBoundingClientRect();
-      const left = Math.max(34, Math.min((r.width || 300) - 34, e.clientX - r.left));
-      tip.style.left = left + 'px';
+      const px = e.clientX - r.left;
+      const flip = px > r.width - 85;
+      tip.classList.toggle('flip', flip);
+      tip.style.left = `${px + (flip ? -10 : 10)}px`;
+      tip.style.top = `${Math.max(18, Math.min(r.height - 18, (1 - (ev?.win ?? 50) / 100) * r.height))}px`;
       tip.classList.add('on');
       updateEvalBar(el, ply);
     };
 
     const seek = (ply) => {
+      el.querySelector('.ccr-inspect').hidden = false;
       state.cur = Math.max(0, Math.min(state.marks ? state.marks.length : 0, ply));
       drawGraph(el);
       updateEvalBar(el);
@@ -1321,6 +1196,13 @@
       goToBoard(state.cur);
     };
 
+    cv.addEventListener('keydown', (e) => {
+      const next = { ArrowRight: state.cur + 1, ArrowLeft: state.cur - 1, End: state.marks.length, Home: 0 };
+      if (!Object.hasOwn(next, e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      seek(next[e.key]);
+    });
     cv.addEventListener('pointerdown', (e) => {
       dragging = true;
       try { cv.setPointerCapture(e.pointerId); } catch (_) {}
@@ -1545,8 +1427,11 @@
       state.lastErrorAt = Date.now();
       paint();
     } else if (msg.type === 'focus-panel') {
-      const el = document.getElementById('ccr-sum');
-      if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (state.status !== 'idle') {
+        ensureSummary();
+        selectReview(true);
+        tabs?.panel.focus();
+      }
     }
   });
 
@@ -1581,8 +1466,8 @@
   function clearReview() {
     cancelAnalysis();
     resetState();
-    const el = document.getElementById('ccr-sum');
-    if (el) el.remove();
+    reviewOpen = false;
+    unmountTab();
     document.querySelectorAll('.ccr-mark').forEach((d) => d.remove());
     document.querySelectorAll('.ccr-cur').forEach((n) => n.classList.remove('ccr-cur'));
     removeBoardLayer();
@@ -1591,7 +1476,7 @@
   // Works on game pages and on /analysis (where there is no game id in the URL,
   // so the PGN itself is the identity).
   async function tick() {
-    if (!alive()) { clearInterval(timer); return; }
+    if (!alive()) { clearInterval(timer); clearReview(); return; }
     if (busy) return;
     if (!document.querySelector('wc-chess-board, chess-board') && !listContainer()) {
       if (state.key) { state.key = null; clearReview(); }
@@ -1616,6 +1501,10 @@
 
       // chess.com is a SPA: another game reuses the tab. Stop the old
       // analysis and wipe its UI before anything else happens.
+      if (!isFinished(pgn)) {
+        if (state.key) { state.key = null; clearReview(); }
+        return;
+      }
       if (state.key !== key) {
         state.key = key;
         clearReview();
@@ -1630,14 +1519,8 @@
         return;           // waiting / analyzing: leave it alone
       }
 
-      if (!isFinished(pgn)) {
-        // Live or unfinished game: nothing to review, show nothing.
-        if (state.marks || state.status !== 'idle') clearReview();
-        return;
-      }
-
       const payload = await collect();
-      if (!payload.pgn) return;
+      if (!isFinished(payload.pgn)) return;
       if (state.key !== key) return;   // navigated away while collecting
       start(payload);
     } finally {
@@ -1653,7 +1536,7 @@
     if (pending) return;
     pending = setTimeout(() => {
       pending = null;
-      if (state.marks) paint();
+      if (state.status !== 'idle') paint();
     }, 150);
   }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
 
@@ -1690,7 +1573,7 @@
     if (!state.marks || e.ctrlKey || e.metaKey || e.altKey) return;
     const t = e.target;
     const tag = t && t.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable || t?.closest?.('#ccr-sum')) return;
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') followNav(1);
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') followNav(-1);
     else if (e.key === 'Home') followNav('home');
