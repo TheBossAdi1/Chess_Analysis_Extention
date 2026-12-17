@@ -1,4 +1,4 @@
-> **Archive · v0.8.2** — Reconstructed from ccr-history/v0.8.2. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
+> **Archive · v0.8.3** — Reconstructed from ccr-history/v0.8.3. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
 
 # Chess Clock Review
 
@@ -46,6 +46,9 @@ accuracy changes under time pressure.
    board re-renders.
 7. **Navigation sync** — the badge and inspector follow chess.com's own
    move navigation (move-list markers, arrow keys, prev/next buttons).
+8. **Best-move arrow** — the engine's top move drawn as a chess.com-style
+   arrow on the board (green, thick translucent shaft with triangular
+   head).
 
 ## Roadmap
 
@@ -60,7 +63,8 @@ accuracy changes under time pressure.
 | 0.8.0 | WintrChess-exact deterministic grading (SF17, depth 17, per-search hash reset) |
 | 0.8.1 | Body-level board overlay: badge survives re-renders, panel reorganized |
 | 0.8.2 | Badge/inspector follows chess.com navigation (move-list markers + arrow-key fallback) |
-| 0.8.3+ | Best-move arrows, move inspector |
+| 0.8.3 | Best-move arrow (chess.com style) on the board |
+| 0.8.4+ | Top-2 arrows, Best arrows toggle, current-move inspector with PV line |
 
 ## Repository layout
 
@@ -82,15 +86,16 @@ tests/           zero-dependency unit tests (node:test)
 
 ## Status
 
-**v0.8.2** — the board badge and move inspector now follow chess.com's
-own move navigation. The extension reads chess.com's selected-move marker
-(`.selected`, `.current`, ARIA attributes, etc.) and syncs the current
-ply accordingly. As a fallback, arrow keys (←/→, Home/End) and clicks on
-chess.com's prev/next buttons also advance the review. A stale-guard
-prevents chess.com's lagging marker from overwriting a user-initiated
-navigation. Grading remains WintrChess-exact (sf17-wintr5, depth 17, 2 MultiPV).
+**v0.8.3** — the engine's best move is now drawn on the board as a
+chess.com-style arrow (green, thick translucent shaft with triangular
+head, SVG so it scales with the board). The arrow is drawn on the
+body-level `#ccr-board-layer` so it survives board re-renders. The badge
+on the destination square remains. Grading remains WintrChess-exact
+(sf17-wintr5, depth 17, 2 MultiPV).
 
-Best-move arrows and the current-move inspector are next.
+Top-2 arrows (green #1, amber #2), a "Best arrows" toggle in the footer,
+and the current-move inspector with before-alternatives and PV line are
+next (0.8.4+).
 
 ## License
 
