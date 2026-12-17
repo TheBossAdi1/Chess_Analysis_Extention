@@ -1,4 +1,4 @@
-> **Archive · v0.8.1** — Reconstructed from ccr-history/v0.8.1. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
+> **Archive · v0.8.2** — Reconstructed from ccr-history/v0.8.2. This is an archive snapshot, not an original release. The content script is unchanged from the preceding snapshot. Use [main](https://github.com/TheBossAdi1/Chess_Analysis_Extention/tree/main) for installation.
 
 # Chess Clock Review
 
@@ -44,6 +44,8 @@ accuracy changes under time pressure.
 6. **Board overlay** — a classification badge on the destination square of
    the current move, drawn on a body-level layer that survives chess.com's
    board re-renders.
+7. **Navigation sync** — the badge and inspector follow chess.com's own
+   move navigation (move-list markers, arrow keys, prev/next buttons).
 
 ## Roadmap
 
@@ -57,7 +59,8 @@ accuracy changes under time pressure.
 | 0.6.0 | Robustness: analysis cancel/supersede, stale-result guards, local cache + viewer |
 | 0.8.0 | WintrChess-exact deterministic grading (SF17, depth 17, per-search hash reset) |
 | 0.8.1 | Body-level board overlay: badge survives re-renders, panel reorganized |
-| 0.8.2+ | Navigation-following markers, best-move arrows, move inspector |
+| 0.8.2 | Badge/inspector follows chess.com navigation (move-list markers + arrow-key fallback) |
+| 0.8.3+ | Best-move arrows, move inspector |
 
 ## Repository layout
 
@@ -79,14 +82,15 @@ tests/           zero-dependency unit tests (node:test)
 
 ## Status
 
-**v0.8.1** — the board badge now lives on a body-level fixed layer
-(`#ccr-board-layer`), so it survives chess.com's board component re-renders
-(which wipe anything appended inside the board). The badge shows the
-classification symbol/colour for the current move's destination square.
-The report panel has been reorganized to accommodate the board overlay.
-Grading remains WintrChess-exact (sf17-wintr5, depth 17, 2 MultiPV).
+**v0.8.2** — the board badge and move inspector now follow chess.com's
+own move navigation. The extension reads chess.com's selected-move marker
+(`.selected`, `.current`, ARIA attributes, etc.) and syncs the current
+ply accordingly. As a fallback, arrow keys (←/→, Home/End) and clicks on
+chess.com's prev/next buttons also advance the review. A stale-guard
+prevents chess.com's lagging marker from overwriting a user-initiated
+navigation. Grading remains WintrChess-exact (sf17-wintr5, depth 17, 2 MultiPV).
 
-Navigation-following markers and best-move arrows are next.
+Best-move arrows and the current-move inspector are next.
 
 ## License
 
