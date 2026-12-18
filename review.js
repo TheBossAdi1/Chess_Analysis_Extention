@@ -284,7 +284,7 @@ function renderPlayers() {
   $('#p-bot').innerHTML = playerCard(bot);
 
   const res = resultText();
-  document.title = res ? `${res} — Game Review` : 'Game Review';
+  document.title = res ? `${res} — AdiNalysis` : 'Game Review — AdiNalysis';
 }
 
 function playerCard(color) {

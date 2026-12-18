@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Chess Clock Review",
-  "version": "0.9.1",
-  "description": "Free Stockfish game review drawn into chess.com's own sidebar \u2014 and it tells you WHEN you blunder.",
+  "name": "AdiNalysis",
+  "version": "0.10.0",
+  "description": "Review finished Chess.com games, explore variations with local Stockfish, and see how time pressure affects your moves.",
   "permissions": [
     "storage",
     "offscreen"
@@ -13,7 +13,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "Chess Clock Review"
+    "default_title": "AdiNalysis"
   },
   "content_scripts": [
     {
@@ -37,6 +37,10 @@
       "world": "MAIN"
     }
   ],
+  "web_accessible_resources": [{
+    "resources": ["positions.js", "lib/chess.js"],
+    "matches": ["https://www.chess.com/*"]
+  }],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   }

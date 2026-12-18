@@ -116,7 +116,7 @@ function withMove(fen, m) {
 // `getAttackerMoves`, enforceLegal: pinned pieces don't count).
 function attackerMoves(fen, square) {
   const victim = new Chess(fen).get(square);
-  if (!victim) return [];
+  if (!victim || victim.type === 'k') return [];
   const enemy = victim.color === 'w' ? 'b' : 'w';
   return new Chess(flipTurn(fen, enemy))
     .moves({ verbose: true })
@@ -198,7 +198,9 @@ function isTrapped(fen, square, opts = {}) {
   const curSq = new Set(currentHanging.map((h) => h.square));
   if (!curSq.has(square)) return false;
 
-  const moves = new Chess(posFen).moves({ square, verbose: true });
+  // Temporarily flipping the turn to test escapes can expose the opposing
+  // king. Capturing it would produce an invalid FEN, not a legal escape.
+  const moves = new Chess(posFen).moves({ square, verbose: true }).filter(m => m.captured !== 'k');
   return moves.every((m) => {
     const esc = withMove(posFen, m);
     if (mateCheck) {
@@ -284,7 +286,7 @@ function isCriticalWintr(move, white, secondWinWhite, wb, wa) {
   return secondLoss >= CRITICAL_GAP;
 }
 
-export function classify(moves, evals, i, openings, marks = [], ratings = {}) {
+export function classify(moves, evals, i, openings, marks = [], ratings = {}, previous = marks[i - 1]) {
   const move = moves[i];
   const before = evals[i];
   const after = evals[i + 1];
@@ -300,7 +302,7 @@ export function classify(moves, evals, i, openings, marks = [], ratings = {}) {
   const uci = uciOf(move);
   const isBest = before.best === uci;
   const lines = (before && before.lines) || [];
-  const secondWinWhite = lines[1] && Number.isFinite(lines[1].win) ? lines[1].win : null;
+  const secondWinWhite = lines[1]?.win ?? before.secondWin ?? null;
 
   let cls = null;
   let opening = null;
@@ -319,8 +321,8 @@ export function classify(moves, evals, i, openings, marks = [], ratings = {}) {
 
   // miss: previous move (by the opponent) lost >= 10%, and this move loses
   // 70-140% of that gift.
-  if (!cls && i > 0 && marks[i - 1]) {
-    const prevLoss = (marks[i - 1].loss || 0) / 100;
+  if (!cls && previous) {
+    const prevLoss = (previous.loss || 0) / 100;
     if (prevLoss >= 0.1 && wpl >= prevLoss * 0.7 && wpl < prevLoss * 1.4) {
       cls = 'miss';
     }

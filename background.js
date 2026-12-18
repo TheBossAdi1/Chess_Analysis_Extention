@@ -36,12 +36,42 @@ async function toOffscreen(msg, tries = 10) {
       await new Promise((r) => setTimeout(r, 120));
     }
   }
-  console.error('[ccr] offscreen document never answered');
+  console.error('[AdiNalysis] offscreen document never answered');
   return false;
 }
 
+// A newer cursor can arrive while the offscreen document is starting.
+const latest = new Map();
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (!msg) return;
+
+  if (msg.type === 'variation' || msg.type === 'variation-cancel') {
+    const tabId = sender.tab?.id;
+    if (tabId == null) return;
+    if (msg.type === 'variation-cancel') {
+      if (latest.get(tabId) === msg.id) latest.delete(tabId);
+      chrome.runtime.sendMessage({ type: 'variation-stop', tabId, id: msg.id }).catch(() => {});
+      return;
+    }
+    latest.set(tabId, msg.id);
+    (async () => {
+      await ensureOffscreen();
+      if (latest.get(tabId) !== msg.id) return;
+      const sent = await toOffscreen({ ...msg, type: 'variation-run', tabId });
+      if (!sent) throw new Error('Stockfish unavailable');
+    })().catch(() => {
+      if (latest.get(tabId) !== msg.id) return;
+      latest.delete(tabId);
+      chrome.tabs.sendMessage(tabId, { type: 'variation-error', id: msg.id }).catch(() => {});
+    });
+    return;
+  }
+  if (msg.type === 'variation-done' || msg.type === 'variation-error') {
+    if (sender.tab || msg.tabId == null) return;
+    if (latest.get(msg.tabId) === msg.id) latest.delete(msg.tabId);
+    chrome.tabs.sendMessage(msg.tabId, msg).catch(() => {});
+    return;
+  }
 
   // From the content script: kick off an analysis.
   if (msg.type === 'analyze') {
@@ -50,7 +80,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     (async () => {
       await ensureOffscreen();
       await toOffscreen({ type: 'analyze-run', tabId, pgn: msg.pgn, depth: msg.depth || 17 });
-    })().catch((err) => console.error('[ccr]', err));
+    })().catch((err) => console.error('[AdiNalysis]', err));
     return;
   }
 

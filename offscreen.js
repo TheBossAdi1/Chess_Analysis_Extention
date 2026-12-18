@@ -60,6 +60,13 @@ openingsReady.then((o) => { openings = o; });
 let active = null;
 let queued = null;
 let running = false;
+const branches = new Map();
+const positions = new Map();
+
+function remember(key, value) {
+  if (positions.size >= 512) positions.delete(positions.keys().next().value);
+  positions.set(key, value);
+}
 
 function abortActive() {
   if (!active) return;
@@ -69,6 +76,25 @@ function abortActive() {
 
 chrome.runtime.onMessage.addListener((msg) => {
   if (!msg) return;
+
+  if (msg.type === 'variation-stop' || msg.type === 'variation-run') {
+    const old = branches.get(msg.tabId);
+    if (old && (old.id === msg.id || msg.type === 'variation-run')) {
+      old.cancelled = true;
+      old.pool?.stopAll();
+    }
+    if (msg.type === 'variation-stop') return;
+    const session = { id: msg.id, cancelled: false };
+    branches.set(msg.tabId, session);
+    runVariation(msg, session).catch((err) => {
+      if (session.cancelled) return;
+      console.error('[AdiNalysis] variation', err);
+      send({ type: 'variation-error', id: msg.id, tabId: msg.tabId });
+    }).finally(() => {
+      if (branches.get(msg.tabId) === session) branches.delete(msg.tabId);
+    });
+    return;
+  }
 
   if (msg.type === 'analyze-cancel') {
     // Only cancel the game the tab asked to cancel (or any, if unspecified).
@@ -95,7 +121,7 @@ function start(msg) {
   run(msg, session)
     .catch((err) => {
       if (session.cancelled) return;
-      console.error('[ccr] analysis', err);
+      console.error('[AdiNalysis] analysis', err);
       send({
         type: 'analysis-error',
         tabId: msg.tabId,
@@ -132,52 +158,10 @@ async function run({ tabId, pgn, depth = 17 }, session) {
   if (session.cancelled) return;
 
   const finalDepth = Math.max(1, depth | 0);
-
-  const fens = [moves[0].before, ...moves.map((m) => m.after)];
-  const evals = new Array(fens.length);
-  const queue = [];
-
-  // Mate / stalemate positions need no search.
-  for (let i = 0; i < fens.length; i++) {
-    const term = terminalEval(new Chess(fens[i]));
-    if (term) evals[i] = term;
-    else queue.push(i);
-  }
-
-  send({ type: 'analysis-progress', tabId, pgn, done: 0, total: queue.length });
-
-  let done = 0;
-  const pool = new EnginePool(poolSize(6), 16);
-  session.pool = pool;
-
-  try {
-    await pool.map(queue, async (engine, i) => {
-      if (session.cancelled) return;
-      const c = new Chess(fens[i]);
-      const lines = await engine.analyse(fens[i], { depth: finalDepth, multipv: 2 });
-      if (session.cancelled) return;
-      evals[i] = linesToEval(lines, c.turn()) || { win: 50, cp: 0, text: '0.0' };
-      done++;
-      if (done % 3 === 0 || done === queue.length) {
-        send({ type: 'analysis-progress', tabId, pgn, done, total: queue.length });
-      }
-    });
-  } finally {
-    pool.dispose();
-    session.pool = null;
-  }
-
-  if (session.cancelled) return; // superseded: say nothing more about this game
-
-  // Classify sequentially: the "miss" rule looks at the previous mark.
-  const marks = [];
-  for (let i = 0; i < moves.length; i++) {
-    const mark = classify(moves, evals, i, openings, marks);
-    mark.san = moves[i].san;
-    mark.color = moves[i].color;
-    mark.uci = moves[i].from + moves[i].to + (moves[i].promotion || '');
-    marks.push(mark);
-  }
+  const report = await evaluate(moves, finalDepth, session, (done, total) =>
+    send({ type: 'analysis-progress', tabId, pgn, done, total }));
+  if (!report || session.cancelled) return;
+  const { marks, evals } = report;
 
   const accOf = (color) =>
     accuracy(marks.filter((_, i) => moves[i].color === color).map((m) => m.acc));
@@ -187,30 +171,88 @@ async function run({ tabId, pgn, depth = 17 }, session) {
     tabId,
     pgn,
     marks,
-    // `best`/`best2` ride along for the board arrows; `bestSan`/`best2San`/
-    // `pvSans` (plus each line's eval text) feed the move inspector strip.
-    evals: evals.map((e, i) => {
-      if (!e) return null;
-      const topLine = e.lines && e.lines[0];
-      const secondLine = e.lines && e.lines[1];
-      const topSans = sanLine(fens[i], e.pv || (topLine && topLine.pv));
-      const secondSans = secondLine ? sanLine(fens[i], secondLine.pv) : [];
-      return {
-        win: e.win, text: e.text, cp: e.cp ?? null, mate: e.mate ?? null,
-        best: e.best || null,
-        best2: secondLine && secondLine.pv ? secondLine.pv[0] : null,
-        bestSan: topSans[0] || null,
-        best2San: secondSans[0] || null,
-        bestText: topLine ? topLine.text : e.text,
-        best2Text: secondLine ? secondLine.text : null,
-        pv: e.pv || null,
-        pvSans: topSans,
-      };
-    }),
+    evals,
     labels: CLASSES,
     accuracy: { w: accOf('w'), b: accOf('b') },
     result: (pgn.match(/\[Result "([^"]*)"\]/) || [])[1] || '*',
     depth: finalDepth,
     engine: 'sf17-wintr5',
   });
+}
+
+async function runVariation({ tabId, id, fen, line, depth, previousLoss, before }, session) {
+  await openingsReady;
+  if (session.cancelled) return;
+  const chess = new Chess(fen);
+  const moves = line.map(uci => chess.move(uci));
+  const result = await evaluate(moves, depth, session, null, previousLoss, before);
+  if (session.cancelled || !result) return;
+  send({ type: 'variation-done', tabId, id, fen, after: chess.fen(), ...result });
+}
+
+// Keep the exact second-line probability so a cached position can be used
+// for Great/Brilliant tests without reverse-engineering the rounded display.
+function pack(fen, e) {
+  const second = e.lines?.[1];
+  const top = sanLine(fen, e.pv);
+  return {
+    win: e.win, text: e.text, cp: e.cp ?? null, mate: e.mate ?? null,
+    best: e.best || null, best2: second?.pv[0] || null,
+    bestSan: top[0] || null, best2San: sanLine(fen, second?.pv)[0] || null,
+    bestText: e.text, best2Text: second?.text ?? null, secondWin: second?.win ?? null,
+    pv: e.pv || null, pvSans: top,
+  };
+}
+
+// Search nodes once per full FEN and depth. Move grading stays path-specific.
+async function evaluate(moves, depth, session, progress, previousLoss, before) {
+  const fens = [moves[0].before, ...moves.map(m => m.after)];
+  const key = fen => `${depth}:${fen}`;
+  const values = new Map();
+  // Old game caches lack secondWin; search the fork once in that case.
+  if (before && 'secondWin' in before) values.set(fens[0], before);
+  const queue = [];
+  for (const fen of new Set(fens)) {
+    if (values.has(fen)) continue;
+    const cached = positions.get(key(fen));
+    if (cached) values.set(fen, cached);
+    else {
+      const term = terminalEval(new Chess(fen));
+      if (term) values.set(fen, pack(fen, term));
+      else queue.push(fen);
+    }
+  }
+  let done = 0;
+  progress?.(done, queue.length);
+  if (queue.length) {
+    const pool = new EnginePool(Math.min(queue.length, poolSize(progress ? 6 : 2)), 16);
+    session.pool = pool;
+    try {
+      await pool.map(queue, async (engine, fen) => {
+        if (session.cancelled) return;
+        const lines = await engine.analyse(fen, { depth, multipv: 2 });
+        if (session.cancelled) return;
+        const evaluation = linesToEval(lines, new Chess(fen).turn());
+        if (!evaluation) throw new Error('Stockfish returned no lines');
+        const value = pack(fen, evaluation);
+        values.set(fen, value);
+        remember(key(fen), value);
+        done++;
+        if (done % 3 === 0 || done === queue.length) progress?.(done, queue.length);
+      });
+    } finally {
+      pool.dispose();
+      session.pool = null;
+    }
+  }
+  if (session.cancelled) return null;
+  const evals = fens.map(fen => values.get(fen));
+  // A branch inherits the loss on the move immediately before the fork.
+  const marks = [];
+  for (const [i, move] of moves.entries()) {
+    const prior = i ? marks[i - 1] : previousLoss == null ? null : { loss: previousLoss };
+    const mark = classify(moves, evals, i, openings, marks, {}, prior);
+    marks.push({ ...mark, san: move.san, color: move.color, uci: move.lan });
+  }
+  return { marks, evals };
 }

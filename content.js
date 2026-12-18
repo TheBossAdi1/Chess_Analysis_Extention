@@ -1,11 +1,11 @@
-// Finished-game review in a dedicated AdiNalisis sidebar tab.
+// Finished-game review in a dedicated AdiNalysis sidebar tab.
 //
 // Division of labour:
 //   content script  → finds the game, injects the UI, colours the moves
 //   offscreen doc   → runs Stockfish (page CSP forbids wasm-eval here)
 //   background      → relays messages between the two
 (() => {
-  const TAG = 'chess-clock-review';
+  const TAG = 'adinalysis';
   const GAME_URL = /\/game\/(?:(live|daily)\/)?(\d+)/;
 
   const alive = () => { try { return !!(chrome.runtime && chrome.runtime.id); } catch (_) { return false; } };
@@ -34,7 +34,7 @@
     return new Promise((resolve) => {
       const timer = setTimeout(() => { window.removeEventListener('message', on); resolve(null); }, 1500);
       function on(e) {
-        if (e.source !== window || !e.data || e.data.source !== TAG + '-page') return;
+        if (e.source !== window || e.data?.source !== TAG + '-page' || e.data.type !== 'pgn') return;
         clearTimeout(timer);
         window.removeEventListener('message', on);
         resolve(e.data);
@@ -84,6 +84,19 @@
     let h = 5381;
     for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
     return 'pgn_' + h.toString(36);
+  }
+
+  // On /analysis the board may add recursive variations to the exported PGN.
+  // Keep the original cache key as long as its played line is unchanged.
+  function playedLine(pgn) {
+    let depth = 0;
+    let main = '';
+    for (const char of pgn.replace(/\{[^}]*\}|;[^\n]*/g, ' ')) {
+      if (char === '(') depth++;
+      else if (char === ')') depth = Math.max(0, depth - 1);
+      else if (!depth) main += char;
+    }
+    return main.replace(/\s+/g, ' ').trim();
   }
 
   async function collect() {
@@ -414,7 +427,7 @@
     button.id = 'ccr-tab';
     button.setAttribute('role', 'tab');
     button.setAttribute('aria-controls', 'ccr-sum');
-    button.innerHTML = `${chartIcon}<span>AdiNalisis</span>`;
+    button.innerHTML = `${chartIcon}<span>AdiNalysis</span>`;
     const panel = document.createElement('section');
     panel.id = 'ccr-sum';
     panel.setAttribute('role', 'tabpanel');
@@ -780,14 +793,25 @@
     return `<div class="ccr-clock on">${html}<div class="ccr-cbars">${bars}</div></div>`;
   }
 
+  function originalIndex(node, order) {
+    if (node.closest('.variation, .variation-line, [data-variation], [class*="variation-"]')) return -1;
+    const index = plyIndex(node, order);
+    return state.marks[index]?.san === nodeSan(node) ? index : -1;
+  }
+
   function decorate() {
     if (!state.marks || !state.labels) return;
     const nodes = moveNodes();
     if (!nodes.length) return;
 
     nodes.forEach((node, order) => {
-      const mark = state.marks[plyIndex(node, order)];
-      if (!mark) return;
+      const saved = variationNodes.get(node);
+      const index = originalIndex(node, order);
+      const mark = index >= 0 ? state.marks[index] : saved?.san === nodeSan(node) ? saved.mark : null;
+      if (!mark) {
+        node.querySelector(':scope > .ccr-mark')?.remove();
+        return;
+      }
       const label = state.labels[mark.cls];
       if (!label) return;
 
@@ -943,10 +967,10 @@
       observedBoard = board;
     }
 
-    const mark = state.cur > 0 ? state.marks[state.cur - 1] : null;
+    const mark = cursorMark();
     const label = mark && state.labels && state.labels[mark.cls];
     const hasBadge = !!(mark && label && mark.to);
-    const ev = state.evals && state.evals[state.cur];
+    const ev = cursorEval();
     const best = state.showArrow && ev && ev.best ? ev.best : null;
     const best2 = best && ev.best2 && ev.best2.slice(0, 4) !== best.slice(0, 4) ? ev.best2 : null;
     if (!hasBadge && !best && !best2) {
@@ -991,13 +1015,15 @@
 
   /* ------------------------------------------------------- eval + graph --- */
 
-  function updateEvalBar(el, ply = state.cur) {
-    const ev = (state.evals && state.evals[ply]) || { win: 50, text: '0.0' };
+  function updateEvalBar(el, ply) {
+    const ev = ply == null || branch || checking ? cursorEval() : state.evals?.[ply];
+    const bar = el.querySelector('.ccr-evalbar');
+    if (bar) bar.hidden = !ev;
     const fill = el.querySelector('.ccr-evalfill');
     const txt = el.querySelector('.ccr-evaltxt b');
-    const width = Math.max(0, Math.min(100, ev.win)) + '%';
+    const width = ev ? Math.max(0, Math.min(100, ev.win)) + '%' : '0%';
     if (fill && fill.style.width !== width) fill.style.width = width;
-    setText(txt, ev.text || '0.0');
+    setText(txt, ev?.text || '');
   }
 
   function plyLabel(ply) {
@@ -1016,13 +1042,19 @@
     const box = el && el.querySelector('.ccr-inspect');
     if (!box || !state.marks) return;
 
-    const ply = Math.max(0, Math.min(state.marks.length, state.cur | 0));
-    const move = ply > 0 ? state.marks[ply - 1] : null;
+    if (checking || (branch && !branch.mark)) {
+      if (branch) box.hidden = false;
+      setText(box, branch ? (branch.error || 'Analyzing variation…') : '');
+      return;
+    }
+    if (branch) box.hidden = false;
+    const ply = branch?.ply ?? state.cur;
+    const move = cursorMark();
     const label = move && state.labels && state.labels[move.cls];
-    const before = (state.evals && state.evals[ply > 0 ? ply - 1 : 0]) || null;
+    const before = branch ? branch.before : state.evals?.[ply > 0 ? ply - 1 : 0];
 
     const playedUci = move ? String(move.uci || ((move.from || '') + (move.to || ''))) : '';
-    const sameMove = (uci) => !!uci && playedUci.slice(0, 4) === String(uci).slice(0, 4);
+    const sameMove = (uci) => !!uci && playedUci === uci;
     const rank = move && before && playedUci.length >= 4
       ? (sameMove(before.best) ? 1 : sameMove(before.best2) ? 2 : null)
       : null;
@@ -1044,14 +1076,15 @@
     const meta = [];
     if (move) {
       meta.push(`loss ${Number.isFinite(move.loss) ? Math.max(0, move.loss).toFixed(1) : '0.0'}%`);
-      const t = state.times && state.times[ply - 1];
+      const t = !branch && state.times && state.times[ply - 1];
       if (Number.isFinite(t)) meta.push(`⏱ ${t < 10 ? t.toFixed(1) : Math.round(t)}s`);
       if (rank) meta.push(`played #${rank}`);
     } else {
       meta.push('to move');
     }
 
-    const title = move ? plyLabel(ply) : 'Start position';
+    const title = branch ? `${branch.parent.fen.split(' ')[5]}${move.color === 'w' ? '.' : '...'} ${move.san}`
+      : move ? plyLabel(ply) : 'Start position';
     const full = `${title}${label ? ` — ${label.label}` : ''}${sub ? ` · ${sub}` : ''}`;
     const html =
       `<div class="ccr-inspect-top" title="${esc(full)}">` +
@@ -1088,7 +1121,8 @@
     const y = (win) => h - (win / 100) * h;
 
     cv.setAttribute('aria-valuenow', String(state.cur));
-    cv.setAttribute('aria-valuetext', `${plyLabel(state.cur)} · ${evals[state.cur]?.text || '–'}`);
+    cv.setAttribute('aria-valuetext', branch || checking ? 'Original game' :
+      `${plyLabel(state.cur)} · ${evals[state.cur]?.text || '–'}`);
     ctx.fillStyle = '#4b4a49';
     ctx.fillRect(0, 0, w, h);
     ctx.beginPath();
@@ -1117,7 +1151,7 @@
       ctx.fillStyle = m.cls === 'great' ? '#008cc5' : state.labels[m.cls].color;
       ctx.fill();
     });
-    if (state.cur > 0 && state.cur < n) {
+    if (!branch && !checking && state.cur > 0 && state.cur < n) {
       ctx.fillStyle = 'rgba(136,136,135,.85)';
       ctx.fillRect(x(state.cur) - 1, 0, 2, h);
     }
@@ -1154,7 +1188,13 @@
 
     const seek = (ply) => {
       el.querySelector('.ccr-inspect').hidden = false;
-      state.cur = Math.max(0, Math.min(state.marks ? state.marks.length : 0, ply));
+      const target = Math.max(0, Math.min(state.marks ? state.marks.length : 0, ply));
+      if (tracking) {
+        goToBoard(target);
+        probePosition();
+        return;
+      }
+      state.cur = target;
       drawGraph(el);
       updateEvalBar(el);
       updateInspector(el);
@@ -1201,7 +1241,8 @@
   function markCur(el) {
     const nodes = moveNodes();
     nodes.forEach((node, order) => {
-      const on = plyIndex(node, order) === state.cur - 1 && state.cur > 0;
+      const on = !checking && (branch ? variationNodes.get(node) === branch :
+        state.cur > 0 && originalIndex(node, order) === state.cur - 1);
       node.classList.toggle('ccr-cur', on);
     });
     paintBoardIcon();
@@ -1217,7 +1258,7 @@
                             // marker lagging ours; let other plys through
                             // (user clicked a move)
   function setCur(el, ply) {
-    if (!state.marks) return false;
+    if (!state.marks || tracking) return false;
     const next = Math.max(0, Math.min(state.marks.length, ply | 0));
     if (next === state.cur) return false;
     state.cur = next;
@@ -1228,7 +1269,7 @@
     return true;
   }
 
-  function selectedNodePly(nodes) {
+  function selectedNode(nodes) {
     const marked = (n) =>
       n.classList.contains('selected') ||
       n.classList.contains('current') ||
@@ -1238,15 +1279,15 @@
       n.getAttribute('aria-selected') === 'true' ||
       (n.dataset && n.dataset.selected === 'true');
     const direct = nodes.find(marked);
-    if (direct) return plyIndex(direct, nodes.indexOf(direct)) + 1;
+    if (direct) return direct;
     for (const n of nodes) {
       if (n.querySelector('.selected,.current,[aria-current]:not([aria-current="false"])')) {
-        return plyIndex(n, nodes.indexOf(n)) + 1;
+        return n;
       }
       let p = n.parentElement;
       for (let i = 0; i < 3 && p; i++, p = p.parentElement) {
         if (p.classList.contains('selected') || p.classList.contains('current')) {
-          return plyIndex(n, nodes.indexOf(n)) + 1;
+          return n;
         }
       }
     }
@@ -1254,9 +1295,12 @@
   }
 
   function syncCur(el) {
-    if (!el || !state.marks) return;
-    const ply = selectedNodePly(moveNodes());
-    if (ply == null) return;
+    if (!el || !state.marks || tracking) return;
+    const nodes = moveNodes();
+    const selected = selectedNode(nodes);
+    if (!selected) return;
+    const ply = originalIndex(selected, nodes.indexOf(selected)) + 1;
+    if (ply <= 0) return;
     const now = Date.now();
     for (let i = navGuardStale.length - 1; i >= 0; i--) {
       if (navGuardStale[i].until < now) navGuardStale.splice(i, 1);
@@ -1270,7 +1314,7 @@
   function goToBoard(ply) {
     if (ply <= 0) return;
     const nodes = moveNodes();
-    const node = nodes.find((n, i) => plyIndex(n, i) === ply - 1);
+    const node = nodes.find((n, i) => originalIndex(n, i) === ply - 1);
     if (!node) return;
     try { node.click(); } catch (_) {}
   }
@@ -1282,6 +1326,190 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
   }
+
+  /* ------------------------------------------------------ review cursor --- */
+
+  // state.cur, state.marks and state.evals always describe the played game.
+  // The cursor can temporarily point at a different edge, or at nothing while
+  // the board is changing. Never fall through to a same-index mainline score.
+  let tree = null;
+  let readPlacement = null;
+  let tracking = false;
+  let checking = false;
+  let branch = null;
+  let variationNodes = new WeakMap();
+  let request = null;
+  let probeId = 0;
+  let probeTimer;
+  let lastSnapshot = '';
+  let watchedBoard = null;
+  let indexedPgn = null;
+  const cursorMark = () => checking ? null : branch ? branch.mark : state.marks?.[state.cur - 1];
+  const cursorEval = () => checking ? null : branch ? branch.evaluation : state.evals?.[state.cur];
+
+  function cancelBranch() {
+    if (!request) return;
+    clearTimeout(request.timer);
+    if (request.sent && alive()) {
+      chrome.runtime.sendMessage({ type: 'variation-cancel', id: request.id }).catch(() => {});
+    }
+    request = null;
+  }
+
+  function stopTracking() {
+    cancelBranch();
+    clearInterval(probeTimer);
+    probeId++;
+    tracking = checking = false;
+    tree = branch = watchedBoard = null;
+    indexedPgn = null;
+    lastSnapshot = '';
+    variationNodes = new WeakMap();
+    navGuardStale.length = 0;
+  }
+
+  async function startTracking() {
+    const marks = state.marks;
+    tracking = checking = true;
+    try {
+      const { ReviewTree, renderedPlacement } = await import(chrome.runtime.getURL('positions.js'));
+      if (marks !== state.marks) return;
+      tree = new ReviewTree(state.payload.pgn, marks, state.evals);
+      readPlacement = renderedPlacement;
+      probePosition();
+      // Some builds only update the game object, without a DOM mutation.
+      probeTimer = setInterval(probePosition, 200);
+    } catch (error) {
+      if (marks !== state.marks) return;
+      console.warn('[AdiNalysis] Board tracking unavailable', error);
+      tracking = checking = false;
+      paint();
+    }
+  }
+
+  function invalidatePosition() {
+    if (checking) return;
+    checking = true;
+    branch = null;
+    lastSnapshot = '';
+    cancelBranch();
+    document.querySelector('#ccr-sum .ccr-tip')?.classList.remove('on');
+    paint();
+  }
+
+  function probePosition() {
+    if (!tree || !alive()) return;
+    const board = boardEl();
+    if (!board || location.pathname !== new URL(state.payload.url).pathname) {
+      probeId++;
+      invalidatePosition();
+      return;
+    }
+    watchedBoard = board;
+    window.postMessage({ source: TAG, type: 'get-position', id: ++probeId }, location.origin);
+  }
+
+  function scheduleBranch(node) {
+    const path = tree.pending(node);
+    const parent = path[0].parent;
+    const job = { id: crypto.randomUUID(), node, path };
+    request = job;
+    // Let rapid scrubbing settle. If the player makes several moves during a
+    // search the next request includes every still-ungraded edge in order.
+    job.timer = setTimeout(() => {
+      if (request !== job || branch !== node || !alive()) return;
+      job.sent = true;
+      chrome.runtime.sendMessage({
+        type: 'variation', id: job.id, fen: parent.fen, before: parent.evaluation,
+        previousLoss: parent.mark?.loss, line: path.map(n => n.uci), depth: state.depth,
+      }).catch(() => finishBranch({ type: 'variation-error', id: job.id }));
+    }, 75);
+  }
+
+  function finishBranch(msg) {
+    if (!request || request.id !== msg.id || request.node !== branch || !tree) return;
+    // Re-read the actual position before committing an asynchronous result:
+    // a board change may have happened since the last observer callback.
+    request.result = msg;
+    probePosition();
+  }
+
+  function applyBranch(node) {
+    if (request?.node !== node || !request.result) return false;
+    const { path, result } = request;
+    request = null;
+    if (result.type === 'variation-error' || result.fen !== path[0].parent.fen ||
+        result.after !== node.fen || result.evals?.length !== path.length + 1 ||
+        result.marks?.length !== path.length || path.some((n, i) => n.uci !== result.marks[i].uci)) {
+      node.error = 'Variation analysis failed. Revisit this move to retry.';
+      return true;
+    }
+    path.forEach((n, i) => {
+      n.before = result.evals[i];
+      n.evaluation = result.evals[i + 1];
+      n.mark = result.marks[i];
+    });
+    return true;
+  }
+
+  window.addEventListener('message', async (event) => {
+    const data = event.data;
+    if (!tree || event.source !== window || data?.source !== TAG + '-page' ||
+        data.type !== 'position' || data.id !== probeId || watchedBoard !== boardEl()) return;
+    const board = readPlacement(watchedBoard);
+    const fen = typeof data.fen === 'string' ? data.fen : null;
+    const line = Array.isArray(data.line) ? data.line : null;
+    const signature = JSON.stringify([board, fen, line, data.last]);
+    if (signature === lastSnapshot && !request?.result) return;
+    lastSnapshot = signature;
+    const nodes = moveNodes();
+    const selected = selectedNode(nodes);
+    const index = selected ? originalIndex(selected, nodes.indexOf(selected)) : -1;
+    const ply = index < 0 ? null : index + 1;
+    if (!board && !fen && !line) {
+      // Legacy layouts with only a selected move marker still support normal
+      // game review. Never invent a variation position from its ply number.
+      if (tracking && tree.current !== tree.main.at(-1)) { invalidatePosition(); return; }
+      tracking = checking = false;
+      paint();
+      return;
+    }
+    tracking = true;
+    const snapshot = { board, fen, line, last: data.last, ply };
+    let node = tree.resolve(snapshot);
+    if (!node && (board || fen)) {
+      invalidatePosition();
+      // The variation tree in getPGN may not have caught up yet. Allow the
+      // next probe to retry even if the board state itself is unchanged.
+      lastSnapshot = '';
+      const source = await boardPgn();
+      if (!tree || data.id !== probeId) return;
+      if (!source?.pgn) { lastSnapshot = ''; return; }
+      if (source.pgn !== indexedPgn && isFinished(source.pgn)) {
+        indexedPgn = source.pgn;
+        tree.indexPgn(indexedPgn);
+        node = tree.resolve(snapshot);
+      }
+    }
+    if (!node) { lastSnapshot = ''; invalidatePosition(); return; }
+    const changed = checking || node !== tree.current;
+    if (changed) {
+      cancelBranch();
+      checking = false;
+      tree.current = node;
+      branch = node.main ? null : node;
+      if (node.main) state.cur = node.ply;
+      else if (!node.mark) {
+        node.error = null;
+        scheduleBranch(node);
+      }
+    }
+    if (selected && nodeSan(selected) === node.san) {
+      if (branch && index < 0) variationNodes.set(selected, node);
+      else variationNodes.delete(selected);
+    }
+    if (applyBranch(node) || changed) paint();
+  });
 
   /* ------------------------------------------------------------- analysis --- */
 
@@ -1324,6 +1552,7 @@
       state.accuracy = cached.accuracy || null;
       if (cached.depth) state.depth = cached.depth;
       state.cur = cached.marks.length;
+      startTracking();
       paint();
       return;
     }
@@ -1342,6 +1571,10 @@
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (!msg) return;
+    if (msg.type === 'variation-done' || msg.type === 'variation-error') {
+      finishBranch(msg);
+      return;
+    }
     // A result for a game the user has already navigated away from must not
     // paint onto the current one: the offscreen document echoes the PGN it
     // analysed, and we only accept the one we asked for.
@@ -1363,6 +1596,7 @@
       state.accuracy = msg.accuracy;
       if (msg.depth) state.depth = msg.depth;
       state.cur = msg.marks.length;      // sit on the final position
+      startTracking();
       paint();
 
       // Cache the result so a reload shows the report without re-running
@@ -1430,6 +1664,7 @@
   // every piece of our UI off the page (panel, move-list dots, current-move
   // outline, board badge) so nothing from the old game lingers.
   function clearReview() {
+    stopTracking();
     cancelAnalysis();
     resetState();
     reviewOpen = false;
@@ -1463,7 +1698,10 @@
       nullTicks = 0;
 
       const cur = gameId();
-      const key = cur ? 'id:' + cur.id : 'pgn:' + stableId(pgn);
+      let key = cur ? 'id:' + cur.id : 'pgn:' + stableId(pgn);
+      if (!cur && state.key?.startsWith('pgn:') && state.payload && key !== state.key &&
+          location.pathname === new URL(state.payload.url).pathname &&
+          playedLine(pgn) === playedLine(state.payload.pgn)) key = state.key;
 
       // chess.com is a SPA: another game reuses the tab. Stop the old
       // analysis and wipe its UI before anything else happens.
@@ -1498,7 +1736,13 @@
   // Class attributes are watched too, so a manual board flip (which only
   // toggles a `flipped` class) repaints the badge on the mirrored square.
   let pending = null;
-  new MutationObserver(() => {
+  new MutationObserver((records) => {
+    if (tree && watchedBoard && records.some(r => watchedBoard.contains(r.target) ||
+        r.target.closest?.('.move-list, wc-simple-move-list, .main-line-row'))) {
+      const board = readPlacement(watchedBoard);
+      if (board && board !== tree.current.board) invalidatePosition();
+      probePosition();
+    }
     if (pending) return;
     pending = setTimeout(() => {
       pending = null;
@@ -1521,6 +1765,7 @@
   }
   function followNav(step) {
     if (!state.marks) return;
+    if (tracking) { requestAnimationFrame(probePosition); return; }
     const before = state.cur;
     const token = ++navToken;
     scheduleDomSync();
@@ -1549,6 +1794,7 @@
   document.addEventListener('click', (e) => {
     if (!state.marks) return;
     if (e.target.closest && e.target.closest('#ccr-sum')) return;  // our own panel (graph, toggle)
+    if (tracking) { requestAnimationFrame(probePosition); return; }
     scheduleDomSync();
     const btn = e.target && e.target.closest ? e.target.closest('button,[role="button"]') : null;
     if (!btn || btn.closest('#ccr-sum')) return;
