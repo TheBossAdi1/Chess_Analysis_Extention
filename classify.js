@@ -112,22 +112,71 @@ function withMove(fen, m) {
   return c.fen();
 }
 
+// Which enemy pieces can possibly capture onto `square`? Pinned pieces are
+// filtered out when the per-square legal moves are generated below.
+function attackerCandidates(efen, enemy, square) {
+  const chess = new Chess(efen);
+  const candidates = new Set(chess.attackers(square, enemy));
+  const ep = efen.split(' ')[3];
+  if (ep && ep.length === 2) {
+    const ef = ep.charCodeAt(0) - 97;
+    const er = Number(ep[1]);
+    const dir = enemy === 'w' ? 1 : -1;
+    const addPawn = (f, r) => {
+      if (f < 0 || f > 7 || r < 1 || r > 8) return;
+      const sq = FILES[f] + r;
+      const p = chess.get(sq);
+      if (p && p.color === enemy && p.type === 'p') candidates.add(sq);
+    };
+    if (ep === square) {
+      for (const df of [-1, 1]) addPawn(ef + df, er - dir);
+    }
+    if (ep[0] === square[0]) {
+      for (const df of [-1, 1]) addPawn(ef + df, Number(square[1]));
+    }
+  }
+  // chess.js generates a full move list scanning squares in board order; keep
+  // that same ordering because SEE tie-breaks equal-value attackers stably.
+  return [...candidates].sort((a, b) => SQUARE_INDEX[a] - SQUARE_INDEX[b]);
+}
+
 // Legal captures onto `square` by the side opposite the victim (WintrChess
 // `getAttackerMoves`, enforceLegal: pinned pieces don't count).
 function attackerMoves(fen, square) {
-  const victim = new Chess(fen).get(square);
+  const chess = new Chess(fen);
+  const victim = chess.get(square);
   if (!victim || victim.type === 'k') return [];
   const enemy = victim.color === 'w' ? 'b' : 'w';
-  return new Chess(flipTurn(fen, enemy))
-    .moves({ verbose: true })
-    .filter((m) => m.color === enemy && m.captured &&
-      (m.to === square || capturedSquareOf(m) === square));
+  const efen = flipTurn(fen, enemy);
+  const flipped = new Chess(efen);
+  const out = [];
+  for (const from of attackerCandidates(efen, enemy, square)) {
+    for (const m of flipped.moves({ square: from, verbose: true })) {
+      if (m.color === enemy && m.captured &&
+          (m.to === square || capturedSquareOf(m) === square)) out.push(m);
+    }
+  }
+  return out;
 }
+
+const FILES = 'abcdefgh';
+
+// SEE is recomputed for the same positions many times while grading and
+// explaining a game (trapped-piece escapes, sacrifice tests, ...). Both
+// caches are pure lookups keyed on every input and bounded so a long review
+// cannot grow them without limit.
+const SEE_CACHE_MAX = 6000;
+const seeCache = new Map();
+const hangingCache = new Map();
 
 // WintrChess `evaluateExchange(position, square, { move })`.
 // `playedMove` is the move just played on this position (or null); its
 // capture, if any, is the "existing capture" credited at depth 0.
 export function evaluateExchange(fen, square, playedMove = null) {
+  const key = `${fen}|${square}|${playedMove && playedMove.captured ? playedMove.captured : ''}|${
+    playedMove && playedMove.promotion ? playedMove.promotion : ''}`;
+  const hit = seeCache.get(key);
+  if (hit) return hit;
   let posFen = fen;
   const captures = [];
   let initialAttackerMoves = null;
@@ -153,7 +202,10 @@ export function evaluateExchange(fen, square, playedMove = null) {
   }
 
   const evaluation = rec(square, existingCapture, 0);
-  return { evaluation, captures, initialAttackerMoves: initialAttackerMoves || [] };
+  const result = { evaluation, captures, initialAttackerMoves: initialAttackerMoves || [] };
+  if (seeCache.size >= SEE_CACHE_MAX) seeCache.clear();
+  seeCache.set(key, result);
+  return result;
 }
 
 // Bare SEE value, kept for callers/tests that don't need the exchange detail.
@@ -163,10 +215,19 @@ export function see(fen, square, playedMove = null) {
 
 const SQUARES = [];
 for (let r = 8; r >= 1; r--) for (const f of 'abcdefgh') SQUARES.push(f + r);
+const SQUARE_INDEX = Object.fromEntries(SQUARES.map((sq, i) => [sq, i]));
 
 // WintrChess `getHangingPieces`: pieces of `color` losing at least `min`
 // pawns by exchange on their square.
 export function hangingPieces(fen, color, min = 2, playedMove = null, onlySquares = null) {
+  const key = onlySquares
+    ? null
+    : `${fen}|${color}|${min}|${playedMove && playedMove.captured ? playedMove.captured : ''}|${
+      playedMove && playedMove.promotion ? playedMove.promotion : ''}`;
+  if (key) {
+    const hit = hangingCache.get(key);
+    if (hit) return hit;
+  }
   const chess = new Chess(fen);
   const out = [];
   for (const sq of onlySquares || SQUARES) {
@@ -176,6 +237,10 @@ export function hangingPieces(fen, color, min = 2, playedMove = null, onlySquare
     if (exchange.evaluation < min) continue;
     out.push({ square: sq, type: p.type, evaluation: exchange.evaluation, exchange });
   }
+  if (key) {
+    if (hangingCache.size >= SEE_CACHE_MAX) hangingCache.clear();
+    hangingCache.set(key, out);
+  }
   return out;
 }
 
@@ -184,7 +249,7 @@ export function hangingPieces(fen, color, min = 2, playedMove = null, onlySquare
 // pre-escape position and plays them on the escape position; we generate
 // replies in the escape position itself, which is what the comment says
 // the check is for ("moves that allow a checkmate from the opponent").
-function isTrapped(fen, square, opts = {}) {
+export function isPieceTrapped(fen, square, opts = {}) {
   const piece = new Chess(fen).get(square);
   if (!piece) return false;
   const posFen = flipTurn(fen, piece.color);
@@ -262,11 +327,11 @@ function isBrilliantWintr(move, white, evalAfterPawns, secondWinWhite, wa) {
   if (dangerLevels) return false;
 
   // Desperado: the moved piece was already trapped.
-  if (isTrapped(move.before, move.from)) return false;
+  if (isPieceTrapped(move.before, move.from)) return false;
 
   // Every hanging piece is trapped anyway (or the move untrapped one).
   const allTrapped = hanging.every((h) =>
-    isTrapped(move.after, h.square, { diffAttacks: false, move })
+    isPieceTrapped(move.after, h.square, { diffAttacks: false, move })
   );
   if (allTrapped) return false;
 

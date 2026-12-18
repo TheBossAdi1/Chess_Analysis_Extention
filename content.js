@@ -1032,6 +1032,99 @@
     return `${Math.floor((ply - 1) / 2) + 1}${ply % 2 ? '.' : '...'} ${m ? m.san : ''}`;
   }
 
+  // Explanations are deterministic functions of the position, move, mark and
+  // cached engine packs. Cache by all of those so revisiting a move (or the
+  // same position in another game) is instant and never drifts from the UI.
+  function explanationForCurrent(ply, move, before, after) {
+    if (!explainModule || !tree || !move) return null;
+    let fen = null;
+    let prevMark = null;
+    if (branch) {
+      fen = branch.parent && branch.parent.fen;
+      prevMark = branch.parent ? branch.parent.mark || null : null;
+    } else {
+      fen = tree.main && tree.main[ply - 1] && tree.main[ply - 1].fen;
+      prevMark = ply >= 2 ? state.marks[ply - 2] : null;
+    }
+    if (!fen) return null;
+    const uci = move.uci || (move.from && move.to
+      ? move.from + move.to + (move.promotion || '')
+      : '');
+    if (!uci) return null;
+    const input = { fen, uci, mark: move, before, after, prevMark };
+    let key;
+    try { key = explainModule.explanationKey(input); } catch (_) { return null; }
+    if (explainCache.has(key)) {
+      const hit = explainCache.get(key);
+      explainCache.delete(key);
+      explainCache.set(key, hit);
+      return hit;
+    }
+    let result = null;
+    try {
+      result = explainModule.explainMove(input);
+    } catch (error) {
+      console.warn('[AdiNalysis] Explanation unavailable', error);
+    }
+    explainCache.set(key, result);
+    if (explainCache.size > EXPLAIN_CACHE_MAX) {
+      explainCache.delete(explainCache.keys().next().value);
+    }
+    return result;
+  }
+
+  const FACT_NAMES = {
+    mate: 'forced mate', 'missed-mate': 'missed mate', 'allows-mate': 'allows mate',
+    fork: 'fork', 'allows-fork': 'allows fork', pin: 'pin', skewer: 'skewer',
+    discovered: 'discovered attack', 'double-check': 'double check',
+    'back-rank': 'back-rank weakness', 'back-rank-mate': 'back-rank mate',
+    trapped: 'trapped piece', overloaded: 'overloaded defender',
+    removal: 'removes a defender', deflection: 'deflection', decoy: 'decoy',
+    zwischenzug: 'zwischenzug', sacrifice: 'sacrifice',
+    'unsound-sacrifice': 'unsound sacrifice', promotion: 'promotion',
+    'promotion-threat': 'promotion threat', passed: 'passed pawn',
+    perpetual: 'perpetual check', capture: 'winning capture',
+    'pv-win': 'material gain in the engine line', hanging: 'hanging piece',
+    stalemate: 'stalemate', 'loses-material': 'losing material',
+    castling: 'castling', development: 'development',
+    center: 'central control', 'open-file': 'open file', rook: 'rook activity',
+    outpost: 'outpost', 'bishop-pair': 'bishop pair', exchange: 'exchange',
+    'king-activity': 'endgame king activity', mobility: 'mobility',
+    'pawn-structure': 'pawn structure', 'castling-loss': 'castling rights',
+    'bishop-pair-loss': 'bishop pair', 'king-shield': 'king safety',
+    isolated: 'isolated pawn', doubled: 'doubled pawns', backward: 'backward pawn',
+    passivity: 'passivity',
+  };
+
+  function explanationHtml(ex, before, after) {
+    if (!ex || !ex.text) return '';
+    const tags = (Array.isArray(ex.tags) ? ex.tags : []).slice(0, 3);
+    const alt = ex.alt;
+    const pv = before && Array.isArray(before.pvSans) ? before.pvSans.slice(0, 5) : [];
+    const posKeys = [...new Set(ex.facts && ex.facts.positives || [])];
+    const negKeys = [...new Set(ex.facts && ex.facts.negatives || [])];
+    const posSignals = posKeys.map((k) => FACT_NAMES[k] || k);
+    const negSignals = negKeys.map((k) => FACT_NAMES[k] || k);
+    const basisText = ex.basis === 'tactical'
+      ? 'Basis: concrete tactics from the board and the engine line.'
+      : ex.basis === 'positional'
+        ? 'Basis: a positional change backed by the engine evaluation.'
+        : 'Basis: evaluation change only — no concrete tactic or positional cause was validated.';
+    const details = [
+      before?.text || after?.text ? `Evaluation ${before?.text || '–'} → ${after?.text || '–'}` : '',
+      basisText,
+      posSignals.length ? `What the move does: ${posSignals.join(', ')}` : '',
+      negSignals.length ? `What goes wrong: ${negSignals.join(', ')}` : '',
+      pv.length ? `Engine line: ${pv.join(' ')}` : '',
+    ].filter(Boolean);
+    return '<div class="ccr-explain">' +
+      `<div class="ccr-explain-text">${esc(ex.text)}</div>` +
+      (alt ? `<div class="ccr-explain-alt"><b>Better: ${esc(alt.san)}</b> — ${esc(alt.text)}</div>` : '') +
+      (tags.length ? `<div class="ccr-explain-tags">${tags.map((t) => `<span class="ccr-explain-tag">${esc(t)}</span>`).join('')}</div>` : '') +
+      `<details class="ccr-explain-more"><summary>Why this grade?</summary><div class="ccr-explain-detail">${details.map((l) => `<div>${esc(l)}</div>`).join('')}</div></details>` +
+      '</div>';
+  }
+
   // The inspector follows state.cur (not graph hover previews, which only
   // borrow the eval bar): played move + class + loss + think time on top,
   // and the engine's #1/#2 alternatives for the position *before* that move
@@ -1085,12 +1178,14 @@
 
     const title = branch ? `${branch.parent.fen.split(' ')[5]}${move.color === 'w' ? '.' : '...'} ${move.san}`
       : move ? plyLabel(ply) : 'Start position';
-    const full = `${title}${label ? ` — ${label.label}` : ''}${sub ? ` · ${sub}` : ''}`;
+    const explanation = move ? explanationForCurrent(ply, move, before, cursorEval()) : null;
+    const full = `${title}${label ? ` — ${label.label}` : ''}${explanation ? ` — ${explanation.text}` : ''}${sub ? ` · ${sub}` : ''}`;
     const html =
       `<div class="ccr-inspect-top" title="${esc(full)}">` +
       `<span class="ccr-inspect-move">${esc(title)}</span>` +
       (label ? `<span class="ccr-inspect-cls" style="background:${esc(label.color)}">${esc(label.sym)} ${esc(label.label)}</span>` : '') +
       `<span class="ccr-inspect-meta">${esc(meta.join(' · '))}</span></div>` +
+      explanationHtml(explanation, before, cursorEval()) +
       (sub ? `<div class="ccr-inspect-sub" title="${esc(full)}">${esc(sub)}</div>` : '');
     setHtml(box, html);
   }
@@ -1337,6 +1432,9 @@
   let tracking = false;
   let checking = false;
   let branch = null;
+  let explainModule = null;
+  const explainCache = new Map();
+  const EXPLAIN_CACHE_MAX = 600;
   let variationNodes = new WeakMap();
   let request = null;
   let probeId = 0;
@@ -1372,8 +1470,16 @@
     const marks = state.marks;
     tracking = checking = true;
     try {
-      const { ReviewTree, renderedPlacement } = await import(chrome.runtime.getURL('positions.js'));
+      const [positions, explain] = await Promise.all([
+        import(chrome.runtime.getURL('positions.js')),
+        import(chrome.runtime.getURL('explain.js')).catch((error) => {
+          console.warn('[AdiNalysis] Explanations unavailable', error);
+          return null;
+        }),
+      ]);
       if (marks !== state.marks) return;
+      if (explain) explainModule = explain;
+      const { ReviewTree, renderedPlacement } = positions;
       tree = new ReviewTree(state.payload.pgn, marks, state.evals);
       readPlacement = renderedPlacement;
       probePosition();

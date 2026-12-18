@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AdiNalysis",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Review finished Chess.com games, explore variations with local Stockfish, and see how time pressure affects your moves.",
   "permissions": [
     "storage",
@@ -38,7 +38,7 @@
     }
   ],
   "web_accessible_resources": [{
-    "resources": ["positions.js", "lib/chess.js"],
+    "resources": ["positions.js", "classify.js", "tactics.js", "positional.js", "explain.js", "lib/chess.js"],
     "matches": ["https://www.chess.com/*"]
   }],
   "content_security_policy": {
