@@ -27,8 +27,9 @@ async function ensureOffscreen() {
 
 // The offscreen document registers its listener during load; createDocument can
 // resolve a tick before that, so retry instead of losing the first request.
-async function toOffscreen(msg, tries = 10) {
+async function toOffscreen(msg, tries = 10, stillNeeded = () => true) {
   for (let i = 0; i < tries; i++) {
+    if (!stillNeeded()) return false;
     try {
       await chrome.runtime.sendMessage(msg);
       return true;
@@ -57,12 +58,14 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     (async () => {
       await ensureOffscreen();
       if (latest.get(tabId) !== msg.id) return;
-      const sent = await toOffscreen({ ...msg, type: 'variation-run', tabId });
+      const sent = await toOffscreen({ ...msg, type: 'variation-run', tabId }, 10,
+        () => latest.get(tabId) === msg.id);
       if (!sent) throw new Error('Stockfish unavailable');
     })().catch(() => {
       if (latest.get(tabId) !== msg.id) return;
       latest.delete(tabId);
-      chrome.tabs.sendMessage(tabId, { type: 'variation-error', id: msg.id }).catch(() => {});
+      chrome.tabs.sendMessage(tabId, { type: 'variation-error', id: msg.id,
+        continuation: msg.continuation }).catch(() => {});
     });
     return;
   }

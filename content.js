@@ -382,6 +382,9 @@
 
   function selectReview(open) {
     reviewOpen = open;
+    // Closing the panel stops the playback automatically (the board stays
+    // where it is; Chess.com's move list still navigates from there).
+    if (!open && (playback || playbackIntent)) exitPlayback('silent');
     if (!tabs) return;
     applySelection();
     if (open) paint();
@@ -389,6 +392,7 @@
 
   function unmountTab() {
     if (!tabs) return;
+    exitPlayback('silent');
     const { host, row, panel, button, observer, events } = tabs;
     events.abort();
     observer.disconnect();
@@ -469,6 +473,51 @@
         stats.setAttribute('aria-expanded', String(!extra.hidden));
         setText(stats.querySelector('span'), extra.hidden ? 'View All Stats' : 'Show Less');
       }
+      // Continuation actions and playback controls (v0.11.1).
+      const act = e.target.closest('.ccr-act');
+      if (act) {
+        e.preventDefault();
+        startContinuation(act.dataset.kind);
+        return;
+      }
+      const tok = e.target.closest('.ccr-tok');
+      if (tok && playback) {
+        transport(async () => {
+          const target = Number(tok.dataset.tok) + 1;
+          const index = Number(tok.dataset.pv);
+          if (index !== playback.lineIdx && !await switchLine(index, false)) return;
+          await playTo(target);
+        });
+        return;
+      }
+      const ctrl = e.target.closest('[data-ctrl]');
+      if (ctrl && playback) {
+        const k = ctrl.dataset.ctrl;
+        if (k === 'pause' || k === 'play') { togglePlay(); return; }
+        if (playback.locked || playback.busy) return;
+        if (k === 'prev') transport(() => playTo(playback.step - 1));
+        else if (k === 'next') transport(() => playTo(playback.step + 1));
+        else if (k === 'end') transport(() => playTo(playback.nodes.length));
+        else if (k === 'restart') transport(restartLine);
+        else if (k === 'return') transport(returnToOrigin);
+        else if (k === 'extend') extendLine();
+        else if (k === 'more') moreLines();
+        return;
+      }
+      const speed = e.target.closest('[data-speed]');
+      if (speed && playback) {
+        playback.speed = Number(speed.dataset.speed) || 1;
+        if (!playback.paused && playback.stage === 'play' && !playback.busy && !playback.locked)
+          scheduleStep(800 / playback.speed);
+        paint();
+        return;
+      }
+      const lineRow = e.target.closest('.ccr-line-row');
+      if (lineRow && playback) {
+        const index = Number(lineRow.dataset.line);
+        transport(() => index === playback.lineIdx ? restartLine() : switchLine(index));
+        return;
+      }
     });
     applySelection();
     return panel;
@@ -484,6 +533,35 @@
 
   function setHtml(node, html) {
     if (node && node.innerHTML !== html) node.innerHTML = html;
+  }
+
+  // Keep the transport and SAN buttons mounted across plies, so a timer
+  // tick doesn't steal focus or replace a button between pointer-down/up.
+  const playbackMarkup = new WeakMap();
+  function paintPlayback(box, html) {
+    if (playbackMarkup.get(box) === html && box.firstElementChild?.matches('.ccr-play')) return;
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    function sync(parent, source) {
+      for (const [i, next] of [...source.childNodes].entries()) {
+        const old = parent.childNodes[i];
+        if (!old) parent.append(next.cloneNode(true));
+        else if (old.nodeName !== next.nodeName) old.replaceWith(next.cloneNode(true));
+        else if (old.nodeType === Node.TEXT_NODE) {
+          if (old.data !== next.data) old.data = next.data;
+        } else {
+          for (const { name } of [...old.attributes])
+            if (!next.hasAttribute(name) && !(name === 'open' && old.tagName === 'DETAILS'))
+              old.removeAttribute(name);
+          for (const { name, value } of next.attributes)
+            if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+          sync(old, next);
+        }
+      }
+      while (parent.childNodes.length > source.childNodes.length) parent.lastChild.remove();
+    }
+    sync(box, template.content);
+    playbackMarkup.set(box, html);
   }
 
   function countsFor(color) {
@@ -514,6 +592,16 @@
 
   /* -------------------------------------------------------------- render --- */
 
+  // Read-only debug snapshot for the browser test harness, written as a data
+  // attribute (DOM is shared between worlds; message roundtrips are not).
+  function paintDebug(el) {
+    const stats = JSON.stringify({
+      nodes: tree ? tree.nodes.length : null,
+      lines: playback?.lines.length ?? null,
+    });
+    if (el.dataset.ccrDebug !== stats) el.dataset.ccrDebug = stats;
+  }
+
   function paint() {
     const el = ensureSummary();
     if (!el) return;
@@ -521,6 +609,7 @@
     const status = el.querySelector('.ccr-status');
     status.hidden = state.status === 'done';
     if (!state.marks || !state.labels) {
+      paintDebug(el);
       const pct = state.total ? Math.round(100 * state.done / state.total) : 0;
       status.toggleAttribute('data-progress', state.status === 'analyzing');
       status.style.setProperty('--done', `${pct}%`);
@@ -535,6 +624,7 @@
     updateEvalBar(el);
     updateInspector(el);
     markCur(el);
+    paintDebug(el);
   }
 
   function bodySignature() {
@@ -971,8 +1061,11 @@
     const label = mark && state.labels && state.labels[mark.cls];
     const hasBadge = !!(mark && label && mark.to);
     const ev = cursorEval();
-    const best = state.showArrow && ev && ev.best ? ev.best : null;
-    const best2 = best && ev.best2 && ev.best2.slice(0, 4) !== best.slice(0, 4) ? ev.best2 : null;
+    const activeLineMove = !checking && playback &&
+      tree?.current === (playback.step ? playback.nodes[playback.step - 1] : playback.origin)
+      ? playback.nodes[playback.step]?.uci : null;
+    const best = state.showArrow ? (activeLineMove || ev?.best || null) : null;
+    const best2 = !activeLineMove && best && ev?.best2 && ev.best2.slice(0, 4) !== best.slice(0, 4) ? ev.best2 : null;
     if (!hasBadge && !best && !best2) {
       if (!badge.classList.contains('off')) badge.classList.add('off');
       layer.querySelectorAll('.ccr-best-arrow').forEach((svg) => { svg.style.display = 'none'; });
@@ -1016,7 +1109,8 @@
   /* ------------------------------------------------------- eval + graph --- */
 
   function updateEvalBar(el, ply) {
-    const ev = ply == null || branch || checking ? cursorEval() : state.evals?.[ply];
+    // The rank score belongs to the fork, not to the current position.
+    const ev = playback || ply == null || branch || checking ? cursorEval() : state.evals?.[ply];
     const bar = el.querySelector('.ccr-evalbar');
     if (bar) bar.hidden = !ev;
     const fill = el.querySelector('.ccr-evalfill');
@@ -1096,7 +1190,7 @@
     passivity: 'passivity',
   };
 
-  function explanationHtml(ex, before, after) {
+  function explanationHtml(ex, before, after, alternativeAction = '') {
     if (!ex || !ex.text) return '';
     const tags = (Array.isArray(ex.tags) ? ex.tags : []).slice(0, 3);
     const alt = ex.alt;
@@ -1119,7 +1213,8 @@
     ].filter(Boolean);
     return '<div class="ccr-explain">' +
       `<div class="ccr-explain-text">${esc(ex.text)}</div>` +
-      (alt ? `<div class="ccr-explain-alt"><b>Better: ${esc(alt.san)}</b> — ${esc(alt.text)}</div>` : '') +
+      (alt ? `<div class="ccr-explain-alt"><b>Better: ${esc(alt.san)}</b> — ${esc(alt.text)}` +
+        (alternativeAction ? `<div class="ccr-actions">${alternativeAction}</div>` : '') + '</div>' : '') +
       (tags.length ? `<div class="ccr-explain-tags">${tags.map((t) => `<span class="ccr-explain-tag">${esc(t)}</span>`).join('')}</div>` : '') +
       `<details class="ccr-explain-more"><summary>Why this grade?</summary><div class="ccr-explain-detail">${details.map((l) => `<div>${esc(l)}</div>`).join('')}</div></details>` +
       '</div>';
@@ -1135,12 +1230,19 @@
     const box = el && el.querySelector('.ccr-inspect');
     if (!box || !state.marks) return;
 
+    if (playback) {
+      box.hidden = false;
+      paintPlayback(box, playbackHtml());
+      return;
+    }
     if (checking || (branch && !branch.mark)) {
       if (branch) box.hidden = false;
       setText(box, branch ? (branch.error || 'Analyzing variation…') : '');
       return;
     }
-    if (branch) box.hidden = false;
+    // The normal path always renders content (played move or start position),
+    // so the inspector is visible for graph, move-list and board navigation.
+    box.hidden = false;
     const ply = branch?.ply ?? state.cur;
     const move = cursorMark();
     const label = move && state.labels && state.labels[move.cls];
@@ -1179,15 +1281,89 @@
     const title = branch ? `${branch.parent.fen.split(' ')[5]}${move.color === 'w' ? '.' : '...'} ${move.san}`
       : move ? plyLabel(ply) : 'Start position';
     const explanation = move ? explanationForCurrent(ply, move, before, cursorEval()) : null;
+    const buttons = continuationButtons();
+    const actions = (explanation?.alt ? '' : buttons.best) + buttons.other;
     const full = `${title}${label ? ` — ${label.label}` : ''}${explanation ? ` — ${explanation.text}` : ''}${sub ? ` · ${sub}` : ''}`;
     const html =
       `<div class="ccr-inspect-top" title="${esc(full)}">` +
       `<span class="ccr-inspect-move">${esc(title)}</span>` +
       (label ? `<span class="ccr-inspect-cls" style="background:${esc(label.color)}">${esc(label.sym)} ${esc(label.label)}</span>` : '') +
       `<span class="ccr-inspect-meta">${esc(meta.join(' · '))}</span></div>` +
-      explanationHtml(explanation, before, cursorEval()) +
-      (sub ? `<div class="ccr-inspect-sub" title="${esc(full)}">${esc(sub)}</div>` : '');
+      explanationHtml(explanation, before, cursorEval(), buttons.best) +
+      (sub ? `<div class="ccr-inspect-sub" title="${esc(full)}">${esc(sub)}</div>` : '') +
+      (flashNote ? `<div class="ccr-flash">${esc(flashNote.text)}</div>` : '') +
+      (actions ? `<div class="ccr-actions">${actions}</div>` : '');
     setHtml(box, html);
+  }
+
+  // The continuation panel: line list, clickable SAN notation with move
+  // numbers, compact transport controls and speed. Only rendered while a
+  // continuation is active, so the inspector stays compact otherwise.
+  function playbackHtml() {
+    const p = playback;
+    const line = p.line;
+    const evalText = line.text ||
+      (line.mate != null ? `${line.mate > 0 ? '+' : '-'}M${Math.abs(line.mate)}` : '');
+    const tokensFor = (moves, index) => contModule.formatTokens(p.origin.fen, moves).map((t) =>
+      `<button type="button" class="ccr-tok${index !== p.lineIdx ? '' : t.i === p.step - 1 ? ' cur' : t.i < p.step ? ' done' : ''}"` +
+      ` data-pv="${index}" data-tok="${t.i}" title="Show ${esc(t.label)} ${esc(t.san)} on the board">` +
+      `${t.white || t.i === 0 ? `<i>${esc(t.label)}</i> ` : ''}${esc(t.san)}</button>`
+    ).join('');
+    const tokens = tokensFor(line.moves, p.lineIdx);
+    const rows = p.lines.map((l, i) => {
+      const preview = l.san.slice(0, 4).join(' ') + (l.san.length > 4 ? ' …' : '');
+      const ltext = l.text || (l.mate != null ? `${l.mate > 0 ? '+' : '-'}M${Math.abs(l.mate)}` : '');
+      return `<button type="button" class="ccr-line-row${i === p.lineIdx ? ' on' : ''}" data-line="${i}"` +
+        ` title="Play engine line ${i + 1} (${esc(ltext)})">` +
+        `<span class="ccr-line-rank">#${l.rank}</span>` +
+        `<span class="ccr-line-eval">${esc(ltext)}</span>` +
+        `<span class="ccr-line-san">${esc(preview)}</span>` +
+        `<span class="ccr-line-play" aria-hidden="true">▶</span></button>` +
+        (i === p.lineIdx ? '' : `<details class="ccr-line-details"><summary>Line #${l.rank} moves</summary>` +
+          `<div class="ccr-play-pv">${tokensFor(l.moves, i)}</div></details>`);
+    }).join('');
+    const canPrev = p.step > 0;
+    const canNext = p.step < p.nodes.length;
+    const controls = [
+      ['restart', '⏮', 'Restart continuation from the original position', true],
+      ['prev', '◀', 'Previous move', canPrev],
+      [p.paused || p.stage === 'ended' ? 'play' : 'pause', p.paused || p.stage === 'ended' ? '▶' : '⏸',
+        p.paused || p.stage === 'ended' ? 'Play' : 'Pause', canNext],
+      ['next', '▶', 'Next move', canNext],
+      ['end', '⏭', 'Jump to the end of the line', canNext],
+      ['return', '↩', 'Return to the original position and exit', true],
+    ].map(([k, g, t, on]) =>
+      `<button type="button" class="ccr-pbtn" data-ctrl="${k}" title="${t}" aria-label="${t}"${on ? '' : ' disabled'}>${g}</button>`
+    ).join('');
+    const speeds = [0.5, 1, 2].map((s) =>
+      `<button type="button" class="ccr-speed${p.speed === s ? ' on' : ''}" data-speed="${s}"` +
+      ` title="Playback speed ${s}×">${s}×</button>`
+    ).join('');
+    const extra = [
+      p.stage === 'ended' && !p.line.terminal && p.step === p.nodes.length
+        ? '<button type="button" class="ccr-pbtn wide" data-ctrl="extend" title="Analyse deeper from the final position">Extend line</button>' : '',
+      p.lines.length < 3
+        ? '<button type="button" class="ccr-pbtn wide" data-ctrl="more" title="Search up to 3 engine lines from the start position">More lines</button>' : '',
+    ].filter(Boolean).join('');
+    const stage = p.stage === 'failed' ? 'stopped'
+      : p.stage === 'restore' ? 'returning…'
+      : p.stage === 'ended' ? 'end of line'
+      : p.paused ? 'paused' : 'playing';
+    const mark = cursorMark();
+    const before = branch ? branch.before : state.evals?.[state.cur - 1];
+    const explanation = mark ? explanationForCurrent(branch?.ply ?? state.cur, mark, before, cursorEval()) : null;
+    const kind = { best: 'Best line before the move', consequence: 'Consequence after the move', here: 'From this position' }[p.kind];
+    return '<div class="ccr-play">' +
+      `<div class="ccr-play-head"><span class="ccr-play-title">Engine line ${line.rank}<i>/${p.lines.length}</i></span>` +
+      `<span class="ccr-play-eval">${esc(evalText)}</span>` +
+      `<span class="ccr-play-state" data-stage="${p.stage}">${stage}</span></div>` +
+      `<div class="ccr-play-lines">${rows}</div>` +
+      `<div class="ccr-play-pv">${tokens || '<span class="ccr-play-empty">No playable moves in this line.</span>'}</div>` +
+      `<div class="ccr-play-ctrl">${controls}<span class="ccr-play-speeds">${speeds}</span></div>` +
+      (extra ? `<div class="ccr-play-extra">${extra}</div>` : '') +
+      `<div class="ccr-play-note">${esc(p.note || kind)}</div>` +
+      explanationHtml(explanation, before, cursorEval()) +
+      '</div>';
   }
 
   function drawGraph(el) {
@@ -1282,6 +1458,7 @@
     };
 
     const seek = (ply) => {
+      if (playback || playbackIntent) exitPlayback('silent');
       el.querySelector('.ccr-inspect').hidden = false;
       const target = Math.max(0, Math.min(state.marks ? state.marks.length : 0, ply));
       if (tracking) {
@@ -1433,6 +1610,7 @@
   let checking = false;
   let branch = null;
   let explainModule = null;
+  let contModule = null;
   const explainCache = new Map();
   const EXPLAIN_CACHE_MAX = 600;
   let variationNodes = new WeakMap();
@@ -1442,6 +1620,23 @@
   let lastSnapshot = '';
   let watchedBoard = null;
   let indexedPgn = null;
+
+  /* -------------------------------------------- continuation playback --- */
+
+  // Playback state is one object or null: either a continuation is being
+  // demonstrated on the real board, or the inspector is back to normal.
+  let playback = null;
+  let playbackIntent = null;   // waiting for the board to reach the start position
+  let intentTimer = null;
+  let flashNote = null;        // transient inspector message {text, timer}
+  let contReq = null;          // one pending offscreen continuation request
+  let boardSeq = 0;
+  let nativeFen = null;
+  const boardWaiters = new Map();   // board-move / board-nav replies
+  const capWaiters = new Map();
+  const lineCache = new Map();      // `${depth}:${count}:${fen}` -> validated lines
+  const linePackCache = new WeakMap(); // node -> {pack, lines} for the action buttons
+
   const cursorMark = () => checking ? null : branch ? branch.mark : state.marks?.[state.cur - 1];
   const cursorEval = () => checking ? null : branch ? branch.evaluation : state.evals?.[state.cur];
 
@@ -1455,12 +1650,16 @@
   }
 
   function stopTracking() {
+    exitPlayback('silent');
+    clearTimeout(flashNote?.timer);
+    flashNote = null;
     cancelBranch();
     clearInterval(probeTimer);
     probeId++;
     tracking = checking = false;
     tree = branch = watchedBoard = null;
     indexedPgn = null;
+    nativeFen = null;
     lastSnapshot = '';
     variationNodes = new WeakMap();
     navGuardStale.length = 0;
@@ -1470,15 +1669,20 @@
     const marks = state.marks;
     tracking = checking = true;
     try {
-      const [positions, explain] = await Promise.all([
+      const [positions, explain, cont] = await Promise.all([
         import(chrome.runtime.getURL('positions.js')),
         import(chrome.runtime.getURL('explain.js')).catch((error) => {
           console.warn('[AdiNalysis] Explanations unavailable', error);
           return null;
         }),
+        import(chrome.runtime.getURL('continuation.js')).catch((error) => {
+          console.warn('[AdiNalysis] Continuations unavailable', error);
+          return null;
+        }),
       ]);
       if (marks !== state.marks) return;
       if (explain) explainModule = explain;
+      if (cont) contModule = cont;
       const { ReviewTree, renderedPlacement } = positions;
       tree = new ReviewTree(state.payload.pgn, marks, state.evals);
       readPlacement = renderedPlacement;
@@ -1507,6 +1711,7 @@
     if (!tree || !alive()) return;
     const board = boardEl();
     if (!board || location.pathname !== new URL(state.payload.url).pathname) {
+      exitPlayback('silent');
       probeId++;
       invalidatePosition();
       return;
@@ -1558,12 +1763,663 @@
     return true;
   }
 
+  /* --------------------------------------------- continuation engine --- */
+
+  const PLAY_NOTES = {
+    'no-board': 'No chess.com board was found for playback.',
+    unsupported: 'This board does not expose a native move API, so the line cannot be played automatically.',
+    rejected: 'The board rejected the continuation move — playback stopped to stay in sync.',
+    error: 'The board raised an error while playing the move — playback stopped.',
+    stale: 'The board position could not be confirmed after the move.',
+    'no-response': 'The board did not respond to the playback command.',
+    'game-changed': 'The board changed its exported played game. Playback stopped.',
+    nav: 'Native board navigation was not confirmed — use Chess.com\u2019s move list to step back.',
+  };
+
+  const posMatches = (a, b) => typeof a === 'string' &&
+    (a === b || contModule.canonicalFen(a) === b);
+  const beforeOnBoard = node => posMatches(nativeFen, node.fen) ? nativeFen : node.fen;
+
+  // Engine pack for a position node: mainline packs live in state.evals,
+  // variation packs on the node itself (filled when the branch was explored).
+  function evalPackAt(node) {
+    if (!node) return null;
+    const pack = node.main ? state.evals?.[node.ply] : node.evaluation;
+    return pack || null;
+  }
+
+  function linesForNode(node, pack) {
+    if (!contModule || !node || !pack) return [];
+    const expanded = lineCache.get(`${state.depth}:3:${node.fen}`);
+    if (expanded?.length) return expanded;
+    const hit = linePackCache.get(node);
+    if (hit && hit.pack === pack) return hit.lines;
+    const lines = contModule.packLines(node.fen, pack) || [];
+    linePackCache.set(node, { pack, lines });
+    return lines;
+  }
+
+  // Which continuation actions the inspector offers for the displayed move.
+  // A bad move shows best line (before it) + consequence (after it); for a
+  // good move the "best continuation from here" replaces the consequence.
+  function continuationActions() {
+    if (!contModule || !tree || !state.marks || !tracking) return null;
+    const edge = branch ?? (state.cur > 0 ? tree.main[state.cur] : null);
+    const here = branch ?? tree.main[state.cur] ?? null;
+    if (!here) return null;
+    const bad = !!(edge && BAD.includes(edge.mark?.cls) &&
+      (branch || edge.san === state.marks[state.cur - 1]?.san));
+    const bestOrigin = contModule.originFor(edge, here, 'best');
+    const bestPack = edge ? evalPackAt(bestOrigin) : null;
+    const consePack = bad ? evalPackAt(edge) : null;
+    const herePack = evalPackAt(here);
+    return {
+      edge,
+      best: edge && bestPack ? { origin: bestOrigin, lines: linesForNode(bestOrigin, bestPack) } : null,
+      consequence: bad && consePack ? { origin: contModule.originFor(edge, here, 'consequence'), lines: linesForNode(edge, consePack) } : null,
+      here: herePack ? { origin: here, lines: linesForNode(here, herePack) } : null,
+    };
+  }
+
+  function continuationButtons() {
+    const act = continuationActions();
+    const btn = (kind, label, title) =>
+      `<button type="button" class="ccr-act" data-kind="${kind}" title="${esc(title)}">▶ ${esc(label)}</button>`;
+    const best = act?.best?.lines[0]?.rank === 1
+      ? btn('best', 'Show best line', 'Play the engine’s recommendation from before this move') : '';
+    const other = act?.consequence?.lines[0]?.rank === 1
+      ? btn('consequence', 'Show consequence', 'Play the opponent’s strongest response to this move')
+      : act?.here?.lines[0]?.rank === 1
+        ? btn('here', 'Show best continuation', 'Play the engine’s best continuation from this position') : '';
+    return { best, other };
+  }
+
+  function flashInspect(text) {
+    clearTimeout(flashNote?.timer);
+    flashNote = { text, timer: setTimeout(() => { flashNote = null; paint(); }, 3500) };
+    paint();
+  }
+
+  /* ----------------------------------------- page bridge (playback) --- */
+
+  function boardSend(payload) {
+    return new Promise((resolve) => {
+      if (!alive()) return resolve(null);
+      const id = 'b' + (++boardSeq);
+      const timer = setTimeout(() => {
+        if (boardWaiters.delete(id)) resolve({ ok: false, reason: 'no-response' });
+      }, 2500);
+      boardWaiters.set(id, reply => {
+        clearTimeout(timer);
+        resolve(reply);
+      });
+      window.postMessage({ source: TAG, id, ...payload }, location.origin);
+    });
+  }
+
+  const boardMove = (node) => {
+    const uci = String(node.uci || '');
+    return boardSend({ type: 'board-move', from: uci.slice(0, 2), to: uci.slice(2, 4),
+      promotion: uci[4] || undefined, before: beforeOnBoard(node.parent), url: state.payload.url });
+  };
+
+  const boardNav = (key, from = tree.current) =>
+    boardSend({ type: 'board-nav', key, before: beforeOnBoard(from), url: state.payload.url });
+
+  function probeCapabilities() {
+    return new Promise((resolve) => {
+      if (!alive()) return resolve(null);
+      const id = 'c' + (++boardSeq);
+      const timer = setTimeout(() => { if (capWaiters.delete(id)) resolve(null); }, 1500);
+      capWaiters.set(id, reply => {
+        clearTimeout(timer);
+        resolve(reply);
+      });
+      window.postMessage({ source: TAG, type: 'board-capabilities', id }, location.origin);
+    });
+  }
+
+  // Resolve when the tracked board reaches `node` (probe-driven), so commands
+  // whose FEN read lagged behind still confirm.
+  function expectNode(node, ms = 1600) {
+    return new Promise((resolve) => {
+      if (!playback || !tree || !node) return resolve(false);
+      const session = playback;
+      if (!checking && tree.current === node) return resolve(true);
+      probePosition();
+      const deadline = Date.now() + ms;
+      const check = setInterval(() => {
+        if (playback !== session || !tree) { clearInterval(check); resolve(false); return; }
+        if (!checking && tree.current === node) {
+          clearInterval(check);
+          resolve(true);
+        } else if (Date.now() > deadline) {
+          clearInterval(check);
+          resolve(false);
+        }
+      }, 80);
+    });
+  }
+
+  function setPlaybackExpect(node) {
+    if (!playback) return;
+    playback.expect = { node, until: Date.now() + 2500 };
+  }
+
+  /* --------------------------------------------- playback controller --- */
+
+  // On-demand engine lines from the offscreen document, cached per FEN.
+  function requestLines(fen, count) {
+    return new Promise((resolve) => {
+      if (!contModule || !fen || !alive()) return resolve(null);
+      const key = `${state.depth}:${count}:${fen}`;
+      if (lineCache.has(key)) {
+        const hit = lineCache.get(key);
+        lineCache.delete(key);
+        lineCache.set(key, hit);
+        return resolve(hit);
+      }
+      const id = crypto.randomUUID();
+      contReq = {
+        id, fen,
+        resolve: (lines) => {
+          if (lines?.length) {
+            if (lineCache.size >= 64) lineCache.delete(lineCache.keys().next().value);
+            lineCache.set(key, lines);
+          }
+          resolve(lines);
+        },
+        timer: setTimeout(() => {
+          if (contReq?.id === id) cancelContinuation();
+        }, 45000),
+      };
+      chrome.runtime.sendMessage({ type: 'variation', continuation: true, id, fen, count, depth: state.depth })
+        .catch(() => {
+          if (contReq?.id === id) { clearTimeout(contReq.timer); contReq = null; resolve(null); }
+        });
+    });
+  }
+
+  function cancelContinuation() {
+    const id = contReq?.id;
+    if (contReq) {
+      clearTimeout(contReq.timer);
+      const { resolve } = contReq;
+      contReq = null;
+      resolve(null);
+    }
+    if (id && alive()) chrome.runtime.sendMessage({ type: 'variation-cancel', continuation: true, id }).catch(() => {});
+  }
+
+  function exitPlayback(reason) {
+    cancelContinuation();
+    for (const waiter of boardWaiters.values()) waiter(null);
+    for (const waiter of capWaiters.values()) waiter(null);
+    boardWaiters.clear();
+    capWaiters.clear();
+    if (playback) {
+      clearTimeout(playback.timer);
+      playback = null;
+      lastSnapshot = '';
+      if (tree && alive()) probePosition();
+    }
+    if (playbackIntent) {
+      clearTimeout(intentTimer);
+      intentTimer = null;
+      playbackIntent = null;
+    }
+    if (reason !== 'silent') paint();
+  }
+
+  function failPlayback(reason) {
+    if (!playback) return;
+    clearTimeout(playback.timer);
+    cancelContinuation();
+    playback.busy = false;
+    playback.paused = true;
+    playback.stage = 'failed';
+    playback.note = PLAY_NOTES[reason] || PLAY_NOTES.rejected;
+    paint();
+  }
+
+  function materializeNodes(origin, moves) {
+    const nodes = [];
+    let parent = origin;
+    for (const m of moves) {
+      const next = tree.child(parent, m.uci);
+      if (!next) break;   // chess.js already validated the line; stay honest if it drifts
+      nodes.push(next);
+      parent = next;
+    }
+    return nodes;
+  }
+
+  function beginPlayback(intent) {
+    if (!tree || !contModule) return;
+    const line = intent.lines?.[intent.lineIdx ?? 0];
+    if (!line?.moves?.length) return;
+    const nodes = materializeNodes(intent.origin, line.moves);
+    if (!nodes.length) {
+      flashInspect('This continuation is no longer playable from the current position.');
+      return;
+    }
+    playback = {
+      origin: intent.origin,
+      original: intent.original,
+      kind: intent.kind,
+      lines: intent.lines,
+      lineIdx: intent.lineIdx ?? 0,
+      line: { ...line, moves: line.moves.slice(0, nodes.length) },
+      nodes,
+      step: 0,
+      paused: false,
+      speed: 1,
+      timer: null,
+      stage: 'play',
+      note: nodes.length < line.moves.length || !line.complete ? 'Only the legal part of this line is shown.' : null,
+      busy: false,
+      busyLines: false,
+      busyExt: false,
+      expect: null,
+    };
+    cancelBranch();   // playback supplies the moves itself; no branch search
+    probePosition();
+    paint();
+    scheduleStep(700);
+  }
+
+  function scheduleStep(ms) {
+    if (!playback) return;
+    clearTimeout(playback.timer);
+    playback.timer = setTimeout(stepTick, ms);
+  }
+
+  async function transport(run) {
+    const session = playback;
+    if (!session || session.busy || session.locked) return;
+    session.locked = true;
+    cancelContinuation();
+    clearTimeout(session.timer);
+    try { await run(); }
+    catch { if (playback === session) failPlayback('error'); }
+    finally { session.locked = false; }
+  }
+
+  function stepTick() {
+    if (!playback || playback.paused || playback.stage !== 'play') return;
+    if (playback.busy) return;
+    if (playback.step >= playback.nodes.length) { endLine(); return; }
+    doMove(playback.nodes[playback.step]);
+  }
+
+  async function doMove(node) {
+    if (!playback || playback.busy) return;
+    // Hard post-game guarantee: never send moves during an active game.
+    if (!isFinished(state.payload?.pgn)) { exitPlayback('safety'); return; }
+    const session = playback;
+    session.busy = true;
+    setPlaybackExpect(node);   // whitelisted before the move lands (probe races)
+    const res = await boardMove(node);
+    if (playback !== session) return;
+    if (!res?.ok) { failPlayback(res?.reason || 'no-response'); return; }
+    if (!posMatches(res.fen, node.fen)) {
+      // The page's own FEN read can lag its move: confirm via tracking.
+      const ok = await expectNode(node, 1300);
+      if (playback !== session) return;
+      if (!ok) { failPlayback('stale'); return; }
+    }
+    session.step += 1;
+    session.busy = false;
+    if (session.step === session.nodes.length) { probePosition(); endLine(); return; }
+    paint();
+    probePosition();
+    scheduleStep(800 / session.speed);
+  }
+
+  // Step backwards inside the played line, one confirmed board-nav at a time.
+  async function gotoStep(target) {
+    const session = playback;
+    if (!session) return false;
+    while (playback === session && session.step > target) {
+      const dest = session.step - 1 === 0 ? session.origin : session.nodes[session.step - 2];
+      // Whitelist the destination before the key event: the probe may see the
+      // new position before this response is processed.
+      setPlaybackExpect(dest);
+      const res = await boardNav('left', session.nodes[session.step - 1]);
+      if (playback !== session) return false;
+      if (res?.ok && posMatches(res.fen, dest.fen)) {
+        session.step -= 1;
+        paint();
+        probePosition();
+        continue;
+      }
+      const ok = await expectNode(dest, 1600);
+      if (playback !== session) return false;
+      if (!ok) { failPlayback('nav'); return false; }
+      session.step -= 1;
+      paint();
+    }
+    return playback === session;
+  }
+
+  async function jumpToOrigin() {
+    const session = playback;
+    if (!session) return false;
+    if (tree.current === session.origin && !session.step) {
+      session.step = 0;
+      return true;
+    }
+    // A mainline start position is one click away on chess.com's own move list.
+    if (session.origin.main && session.origin.ply >= 1) {
+      setPlaybackExpect(session.origin);
+      goToBoard(session.origin.ply);
+      const ok = await expectNode(session.origin, 2200);
+      if (ok) session.step = 0;
+      return ok;
+    }
+    if (!await gotoStep(0) || playback !== session) return false;
+    return await expectNode(session.origin);
+  }
+
+  // Seek to the position after continuation move `index` (0 = origin).
+  async function playTo(index) {
+    if (!playback) return;
+    const session = playback;
+    session.paused = true;
+    clearTimeout(session.timer);
+    index = Math.max(0, Math.min(session.nodes.length, index | 0));
+    if (index === session.step) { paint(); return; }
+    if (index < session.step) {
+      const ok = await gotoStep(index);
+      if (playback !== session) return;
+      if (!ok) return;
+      session.stage = 'play';
+      if (session.step >= session.nodes.length) endLine();
+      else if (!session.paused) scheduleStep(400);
+      else paint();
+      return;
+    }
+    session.stage = 'play';
+    while (playback === session && session.step < index) {
+      const node = session.nodes[session.step];
+      session.busy = true;
+      setPlaybackExpect(node);
+      const res = await boardMove(node);
+      if (playback !== session) return;
+      if (!res?.ok) { failPlayback(res?.reason || 'no-response'); return; }
+      if (!posMatches(res.fen, node.fen)) {
+        const ok = await expectNode(node, 1300);
+        if (playback !== session) return;
+        if (!ok) { failPlayback('stale'); return; }
+      }
+      session.step += 1;
+      session.busy = false;
+      paint();
+      probePosition();
+      if (session.step < index) await new Promise((r) => setTimeout(r, 120));
+    }
+    if (playback !== session) return;
+    if (session.step >= session.nodes.length) endLine();
+    else if (!session.paused) scheduleStep(800 / session.speed);
+    else paint();
+  }
+
+  function endLine() {
+    if (!playback) return;
+    clearTimeout(playback.timer);
+    playback.stage = 'ended';
+    playback.busy = false;
+    if (playback.line.terminal === 'mate') playback.note = 'Line ends in checkmate.';
+    else if (playback.line.terminal) playback.note = 'Line ends in a draw.';
+    paint();
+  }
+
+  function togglePlay() {
+    if (!playback || playback.locked || playback.stage === 'failed') return;
+    playback.paused = !playback.paused;
+    if (playback.paused) {
+      clearTimeout(playback.timer);
+    } else {
+      playback.stage = 'play';
+      if (playback.note && !/deeper|replayed|Additional|Requesting|Extending|ends in/.test(playback.note)) {
+        playback.note = null;
+      }
+      scheduleStep(300);
+    }
+    paint();
+  }
+
+  async function restartLine() {
+    if (!playback) return;
+    const session = playback;
+    clearTimeout(session.timer);
+    session.paused = false;
+    session.stage = 'play';
+    session.note = null;
+    paint();
+    if (session.step > 0) {
+      const ok = await jumpToOrigin();
+      if (playback !== session) return;
+      if (!ok) { failPlayback('nav'); return; }
+    }
+    scheduleStep(400);
+  }
+
+  async function returnToOrigin() {
+    if (!playback) return;
+    const session = playback;
+    clearTimeout(session.timer);
+    session.stage = 'restore';
+    session.note = null;
+    paint();
+    let ok = (!session.step && tree.current === session.original) || await jumpToOrigin();
+    if (ok && playback === session && tree.current !== session.original) {
+      if (session.original.main) {
+        goToBoard(session.original.ply);
+      } else {
+        const reply = await boardMove(session.original);
+        if (playback !== session) return;
+        ok = !!reply?.ok;
+      }
+      if (ok) ok = await expectNode(session.original);
+    }
+    if (playback !== session) return;
+    if (ok) exitPlayback('returned');
+    else { session.stage = 'failed'; session.note = PLAY_NOTES.nav; paint(); }
+  }
+
+  async function switchLine(idx, autoplay = true) {
+    if (!playback) return;
+    const session = playback;
+    idx = Math.max(0, Math.min(session.lines.length - 1, idx | 0));
+    if (idx === session.lineIdx && session.stage !== 'failed') return true;
+    clearTimeout(session.timer);
+    session.busy = false;
+    paint();
+    if (session.step || tree.current !== session.origin) {
+      const ok = await jumpToOrigin();
+      if (playback !== session) return;
+      if (!ok) { failPlayback('nav'); return; }
+    }
+    const line = session.lines[idx];
+    const nodes = materializeNodes(session.origin, line.moves);
+    if (!nodes.length) { flashInspect('This line is no longer playable from the original position.'); return; }
+    session.lineIdx = idx;
+    session.line = { ...line, moves: line.moves.slice(0, nodes.length) };
+    session.nodes = nodes;
+    session.step = 0;
+    session.paused = !autoplay;
+    session.stage = 'play';
+    session.note = nodes.length < line.moves.length ? 'Part of this line could not be replayed legally.' : null;
+    probePosition();
+    paint();
+    if (autoplay) scheduleStep(400);
+    return true;
+  }
+
+  function mergeLines(session, fetched) {
+    const played = session.nodes.slice(0, session.step);
+    let idx = fetched.findIndex((l) => l.uci[0] === session.lines[session.lineIdx]?.uci?.[0]);
+    if (idx < 0) idx = 0;
+    const line = fetched[idx];
+    const nodes = materializeNodes(session.origin, line.moves);
+    const matches = session.step <= nodes.length &&
+      played.every((n, i) => line.uci[i] === n.uci);
+    session.lines = fetched;
+    session.lineIdx = idx;
+    session.line = { ...line, moves: line.moves.slice(0, nodes.length) };
+    session.nodes = nodes;
+    if (matches) {
+      session.note = null;
+    } else {
+      session.step = 0;
+      session.note = 'Line updated — playback restarts from the original position.';
+    }
+  }
+
+  async function moreLines() {
+    if (!playback || playback.busyLines || playback.busyExt) return;
+    const session = playback;
+    session.busyLines = true;
+    session.paused = true;
+    clearTimeout(session.timer);
+    session.note = 'Requesting additional engine lines…';
+    paint();
+    const fetched = await requestLines(session.origin.fen, 3);
+    if (playback !== session) return;
+    session.busyLines = false;
+    if (session.locked) return;
+    if (!fetched?.length) {
+      session.note = 'No additional engine lines are available.';
+      paint();
+      return;
+    }
+    await transport(async () => {
+      if (!fetched.some(l => session.nodes.slice(0, session.step).every((n, i) => n.uci === l.uci[i]))) {
+        if (!await jumpToOrigin()) { if (playback === session) failPlayback('nav'); return; }
+        if (playback !== session) return;
+      }
+      mergeLines(session, fetched);
+      paint();
+    });
+  }
+
+  // Play deeper from the final position: reuse any cached pack there, else
+  // request one continuation search (cached) — never past a terminal position.
+  async function extendLine() {
+    if (!playback || playback.stage !== 'ended' ||
+        !playback.nodes.length || playback.step !== playback.nodes.length) return;
+    const session = playback;
+    if (session.line.terminal || session.busyExt || session.busyLines) return;
+    const last = session.nodes[session.nodes.length - 1];
+    session.busyExt = true;
+    session.note = 'Extending the line…';
+    paint();
+    const pack = evalPackAt(last);
+    let seg = pack ? contModule.packLines(last.fen, pack, { maxLines: 1 })[0] : null;
+    if (!seg) {
+      const fetched = await requestLines(last.fen, 1);
+      seg = fetched?.[0] ?? null;
+    }
+    if (playback !== session) return;
+    session.busyExt = false;
+    if (session.locked) return;
+    if (!seg?.moves?.length) {
+      session.note = 'No deeper continuation is available for this position.';
+      paint();
+      return;
+    }
+    let parent = last;
+    for (const m of seg.moves) {
+      const n = tree.child(parent, m.uci);
+      if (!n) break;
+      session.nodes.push(n);
+      session.line.moves.push(m);
+      parent = n;
+    }
+    session.line.terminal = seg.terminal;
+    session.stage = 'play';
+    session.note = null;
+    paint();
+    if (!session.paused) scheduleStep(400);
+  }
+
+  async function startContinuation(kind) {
+    if (!reviewOpen || !tracking || !tree || checking || !contModule || playback || playbackIntent) return;
+    if (!isFinished(state.payload?.pgn)) return;   // hard post-game guarantee
+    const original = tree.current;
+    const activeTree = tree;
+    const caps = await probeCapabilities();
+    if (!reviewOpen || activeTree !== tree || tree.current !== original || checking || playback || playbackIntent) return;
+    if (!caps || !caps.move) {
+      flashInspect('Native board playback is unavailable on this page — the board does not expose a move API.');
+      return;
+    }
+    const act = continuationActions();
+    const sel = act && Object.hasOwn(act, kind) ? act[kind] : null;
+    if (!sel?.lines?.length) {
+      flashInspect('No engine line is available for this position yet.');
+      return;
+    }
+    exitPlayback('switch');   // never two playback sessions at once
+    const intent = { original, origin: sel.origin, lines: sel.lines, lineIdx: 0, kind };
+    if (tree.current === sel.origin) {
+      beginPlayback(intent);
+    } else {
+      playbackIntent = intent;
+      intentTimer = setTimeout(() => {
+        if (playbackIntent === intent) {
+          playbackIntent = null;
+          flashInspect('Could not reach the starting position on the board — navigate there and try again.');
+        }
+      }, 3400);
+      navigateToNode(sel.origin);
+    }
+  }
+
+  // Ask the real board to show the start position of a continuation, using
+  // chess.com's own controls only (move-list rows, its keyboard shortcuts).
+  function navigateToNode(target) {
+    if (!target) return false;
+    if (target.main) {
+      if (target.ply >= 1) {
+        goToBoard(target.ply);
+        return true;
+      }
+      return boardNav('home');
+    }
+    const nodes = moveNodes();
+    const dom = nodes.find((n) => variationNodes.get(n) === target);
+    if (dom) {
+      try { dom.click(); return true; } catch (_) { /* fall through */ }
+    }
+    return boardNav('left');
+  }
+
   window.addEventListener('message', async (event) => {
     const data = event.data;
-    if (!tree || event.source !== window || data?.source !== TAG + '-page' ||
-        data.type !== 'position' || data.id !== probeId || watchedBoard !== boardEl()) return;
+    if (event.source !== window || data?.source !== TAG + '-page') return;
+    if (data.type === 'board-result') {
+      const waiter = boardWaiters.get(data.id);
+      if (waiter) {
+        if (data.ok && typeof data.fen === 'string') nativeFen = data.fen;
+        boardWaiters.delete(data.id);
+        waiter(data);
+      }
+      return;
+    }
+    if (data.type === 'capabilities') {
+      const waiter = capWaiters.get(data.id);
+      if (waiter) {
+        capWaiters.delete(data.id);
+        waiter(data);
+      }
+      return;
+    }
+    if (data.type !== 'position' || !tree || data.id !== probeId || watchedBoard !== boardEl()) return;
     const board = readPlacement(watchedBoard);
     const fen = typeof data.fen === 'string' ? data.fen : null;
+    nativeFen = fen;
     const line = Array.isArray(data.line) ? data.line : null;
     const signature = JSON.stringify([board, fen, line, data.last]);
     if (signature === lastSnapshot && !request?.result) return;
@@ -1599,17 +2455,49 @@
     }
     if (!node) { lastSnapshot = ''; invalidatePosition(); return; }
     const changed = checking || node !== tree.current;
+
+    // A pending continuation starts as soon as the board reaches its origin.
+    if (playbackIntent && node === playbackIntent.origin) {
+      const intent = playbackIntent;
+      clearTimeout(intentTimer);
+      intentTimer = null;
+      playbackIntent = null;
+      cancelBranch();
+      checking = false;
+      tree.current = node;
+      branch = node.main ? null : node;
+      if (node.main) state.cur = node.ply;
+      beginPlayback(intent);
+      return;
+    }
+
+    // Anything that moves the board somewhere we didn't take it stops the
+    // playback: a manual move, a drag, a jump elsewhere in the game.
+    if (playback && playback.stage !== 'restore') {
+      const at = playback.step === 0 ? playback.origin : playback.nodes[playback.step - 1];
+      const expected = playback.expect?.until >= Date.now() ? playback.expect.node : null;
+      if (node !== at && node !== expected) {
+        exitPlayback('interrupted');
+      } else if (playback?.expect && node === playback.expect.node) {
+        playback.expect = null;
+      }
+    } else if (playback?.expect && node === playback.expect.node) {
+      playback.expect = null;
+    }
+
     if (changed) {
       cancelBranch();
       checking = false;
       tree.current = node;
       branch = node.main ? null : node;
       if (node.main) state.cur = node.ply;
-      else if (!node.mark) {
+      else if (!node.mark && !(playback && playback.nodes.includes(node))) {
         node.error = null;
         scheduleBranch(node);
       }
     }
+    if (!changed && reviewOpen && branch && !branch.mark && !branch.error &&
+        !request && !playback && !playbackIntent) scheduleBranch(branch);
     if (selected && nodeSan(selected) === node.san) {
       if (branch && index < 0) variationNodes.set(selected, node);
       else variationNodes.delete(selected);
@@ -1677,6 +2565,18 @@
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (!msg) return;
+    if (msg.continuation && (msg.type === 'variation-done' || msg.type === 'variation-error')) {
+      if (contReq && contReq.id === msg.id && (!msg.fen || msg.fen === contReq.fen)) {
+        const lines = msg.type === 'variation-done' && Array.isArray(msg.lines) && msg.lines.length
+          ? contModule.packLines(msg.fen, { contLines: msg.lines })   // validate + replay
+          : null;
+        clearTimeout(contReq.timer);
+        const { resolve } = contReq;
+        contReq = null;
+        resolve(lines);
+      }
+      return;
+    }
     if (msg.type === 'variation-done' || msg.type === 'variation-error') {
       finishBranch(msg);
       return;
@@ -1871,6 +2771,7 @@
   }
   function followNav(step) {
     if (!state.marks) return;
+    if (playback || playbackIntent) exitPlayback('silent');
     if (tracking) { requestAnimationFrame(probePosition); return; }
     const before = state.cur;
     const token = ++navToken;
@@ -1887,7 +2788,7 @@
   }
 
   window.addEventListener('keydown', (e) => {
-    if (!state.marks || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!e.isTrusted || !state.marks || e.ctrlKey || e.metaKey || e.altKey) return;
     const t = e.target;
     const tag = t && t.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable || t?.closest?.('#ccr-sum')) return;
@@ -1900,6 +2801,7 @@
   document.addEventListener('click', (e) => {
     if (!state.marks) return;
     if (e.target.closest && e.target.closest('#ccr-sum')) return;  // our own panel (graph, toggle)
+    if (e.isTrusted && (playback || playbackIntent)) exitPlayback('silent');
     if (tracking) { requestAnimationFrame(probePosition); return; }
     scheduleDomSync();
     const btn = e.target && e.target.closest ? e.target.closest('button,[role="button"]') : null;
@@ -1911,6 +2813,12 @@
     else if (/prev|previous|back|left/.test(label)) followNav(-1);
     else if (/next|forward|right/.test(label)) followNav(1);
   }, true);
+
+  document.addEventListener('pointerdown', (e) => {
+    if (e.isTrusted && (playback || playbackIntent) && boardEl()?.contains(e.target))
+      exitPlayback('silent');
+  }, true);
+  window.addEventListener('pagehide', () => exitPlayback('silent'));
 
   const timer = setInterval(tick, 2500);
   tick();

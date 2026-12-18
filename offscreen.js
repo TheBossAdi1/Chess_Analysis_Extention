@@ -19,14 +19,16 @@
 // the content script refuses older caches.
 
 import { Chess } from './lib/chess.js';
-import { EnginePool, poolSize, linesToEval, terminalEval } from './engine.js';
+import { EnginePool, poolSize, linesToEval, toEval, terminalEval } from './engine.js';
 import { CLASSES, classify, accuracy } from './classify.js';
 
 const send = (msg) => chrome.runtime.sendMessage(msg).catch(() => {});
 
 // Convert a UCI principal variation to SANs from `fen`, stopping at the
 // first move chess.js won't play. The content script has no chess engine,
-// so SAN conversion for the inspector has to happen here.
+// so SAN conversion for the inspector has to happen here. The top-level
+// pack fields keep their historical 6-move display cap; full continuation
+// SAN is computed only when needed in the inspector.
 function sanLine(fen, pv) {
   if (!fen || !pv || !pv.length) return [];
   const c = new Chess(fen);
@@ -62,10 +64,18 @@ let queued = null;
 let running = false;
 const branches = new Map();
 const positions = new Map();
+// On-demand continuation searches (never part of the full-game review):
+// `${depth}:${count}:${fen}` -> { lines }, plus one cancellable session per tab.
+const continuations = new Map();
 
 function remember(key, value) {
   if (positions.size >= 512) positions.delete(positions.keys().next().value);
   positions.set(key, value);
+}
+
+function rememberCont(key, value) {
+  if (continuations.size >= 64) continuations.delete(continuations.keys().next().value);
+  continuations.set(key, value);
 }
 
 function abortActive() {
@@ -86,10 +96,12 @@ chrome.runtime.onMessage.addListener((msg) => {
     if (msg.type === 'variation-stop') return;
     const session = { id: msg.id, cancelled: false };
     branches.set(msg.tabId, session);
-    runVariation(msg, session).catch((err) => {
+    const runJob = msg.continuation ? runContinuation : runVariation;
+    runJob(msg, session).catch((err) => {
       if (session.cancelled) return;
       console.error('[AdiNalysis] variation', err);
-      send({ type: 'variation-error', id: msg.id, tabId: msg.tabId });
+      send({ type: 'variation-error', id: msg.id, tabId: msg.tabId,
+        continuation: msg.continuation });
     }).finally(() => {
       if (branches.get(msg.tabId) === session) branches.delete(msg.tabId);
     });
@@ -190,9 +202,68 @@ async function runVariation({ tabId, id, fen, line, depth, previousLoss, before 
   send({ type: 'variation-done', tabId, id, fen, after: chess.fen(), ...result });
 }
 
+// One extra MultiPV search (up to 3 lines) for the continuation feature.
+// Never runs during a full-game review — only when the user asks for more
+// or deeper lines — and its result is cached per position, depth and count.
+async function runContinuation({ tabId, id, fen, depth = 17, count = 3 }, session) {
+  const respond = lines => send({ type: 'variation-done', continuation: true, tabId, id, fen, lines });
+  if (!fen) throw new Error('No FEN');
+  const finalDepth = Math.max(1, depth | 0);
+  const lineCount = Math.max(1, Math.min(3, count | 0));
+  const key = `${finalDepth}:${lineCount}:${fen}`;
+  if (continuations.has(key)) {
+    respond(continuations.get(key));
+    return;
+  }
+  const chess = new Chess(fen);
+  const turn = chess.turn();
+  if (chess.isGameOver()) {
+    respond([]);
+    return;
+  }
+  const cached = positions.get(`${finalDepth}:${fen}`)?.contLines;
+  if (cached?.length >= lineCount) {
+    respond(cached.slice(0, lineCount));
+    return;
+  }
+  const pool = new EnginePool(1, 16);
+  session.pool = pool;
+  try {
+    const lines = await pool.engines[0].analyse(fen, { depth: finalDepth, multipv: lineCount });
+    if (session.cancelled) return;
+    if (!lines || !lines[1]) throw new Error('Stockfish returned no lines');
+    const payload = contLinesOf(lines, turn);
+    rememberCont(key, payload);
+    respond(payload);
+  } finally {
+    pool.dispose();
+    session.pool = null;
+  }
+}
+
+// Full MultiPV lines for the continuation feature, white-relative, with the
+// complete untruncated principal variations. Stored under `contLines` (not
+// `lines`) on purpose: classify.js and explain.js read pack.lines with
+// v0.11.0 semantics, and their behaviour must not change.
+function contLinesOf(rawLines, turn) {
+  if (!rawLines) return undefined;
+  const out = Object.keys(rawLines)
+    .map(Number)
+    .sort((a, b) => a - b)
+    .map((k) => {
+      const l = rawLines[k];
+      const ev = toEval(l, turn);
+      return {
+        cp: ev.cp ?? null, mate: ev.mate ?? null, win: ev.win, text: ev.text,
+        pv: l.pv, rank: k,
+      };
+    });
+  return out.length ? out : undefined;
+}
+
 // Keep the exact second-line probability so a cached position can be used
 // for Great/Brilliant tests without reverse-engineering the rounded display.
-function pack(fen, e) {
+function pack(fen, e, rawLines, turn) {
   const second = e.lines?.[1];
   const top = sanLine(fen, e.pv);
   return {
@@ -201,6 +272,7 @@ function pack(fen, e) {
     bestSan: top[0] || null, best2San: sanLine(fen, second?.pv)[0] || null,
     bestText: e.text, best2Text: second?.text ?? null, secondWin: second?.win ?? null,
     pv: e.pv || null, pvSans: top,
+    contLines: contLinesOf(rawLines, turn),
   };
 }
 
@@ -232,9 +304,10 @@ async function evaluate(moves, depth, session, progress, previousLoss, before) {
         if (session.cancelled) return;
         const lines = await engine.analyse(fen, { depth, multipv: 2 });
         if (session.cancelled) return;
-        const evaluation = linesToEval(lines, new Chess(fen).turn());
+        const turn = new Chess(fen).turn();
+        const evaluation = linesToEval(lines, turn);
         if (!evaluation) throw new Error('Stockfish returned no lines');
-        const value = pack(fen, evaluation);
+        const value = pack(fen, evaluation, lines, turn);
         values.set(fen, value);
         remember(key(fen), value);
         done++;

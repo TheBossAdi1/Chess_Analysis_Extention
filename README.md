@@ -3,8 +3,9 @@
 Review **finished Chess.com games** in the sidebar with Stockfish 17 lite.
 See where the game turned, compare how much win probability you lost on quick
 moves versus moves you thought through, read a deterministic explanation of
-why each move got its grade, and explore alternative moves and nested
-variations with the same local engine.
+why each move got its grade, explore alternative moves and nested variations
+with the same local engine, and play the engine's best lines directly on the
+Chess.com board.
 
 ## Install
 
@@ -41,6 +42,8 @@ toolbar button reopens **AdiNalysis**.
 - **Board annotations:** the destination square shows the same move badge as
   the report. Toggle **Best arrows** to see the top two choices in green and
   amber. Knight arrows follow an L-shaped path.
+- **Interactive continuations:** play the engine's recommendation move by move
+  on the real Chess.com board (see the next section).
 - **Explore variations:** while reviewing a finished game, play or navigate to
   an alternative line, including nested branches and variations of either
   colour. AdiNalysis reads the board's actual position and automatically
@@ -49,6 +52,73 @@ toolbar button reopens **AdiNalysis**.
   Returning to the original game restores the played review immediately. The
   original game's accuracy, estimated ratings, statistics, classifications and
   cached analysis are never changed by variation analysis.
+
+## Interactive engine continuations
+
+v0.11.1 turns the stored engine lines into a demonstration on the actual
+Chess.com board — no separate board, no screenshot, the real one.
+
+- **Show best line** — shown beside the recommended alternative in the move
+  inspector. The board first navigates to the position *before* the explained
+  move, then plays the engine's full principal variation for both colours,
+  one move every 800 ms by default.
+- **Show consequence** — for inaccuracies, mistakes, misses and blunders. It
+  starts from the position *after* the inferior move and plays the opponent's
+  strongest response and continuation, so you can compare what you played
+  with what follows from it.
+- **Show best continuation** — plays the best continuation from the currently
+  displayed position, clearly distinct from the recommended alternative to
+  the previous move.
+- **Playback controls:** play/pause, previous, next, restart, jump to the end,
+  return to the original position, and 0.5×/1×/2× speed. Playback stops
+  automatically when you move a piece, navigate elsewhere, switch games or
+  close the panel. **Return** restores the position you were viewing before
+  starting playback, which can differ from the line's starting position.
+- **Clickable notation:** the line is rendered as numbered SAN
+  ("24. Re1 Qd7 25. Nf3 Rad8"); each move is a button that seeks the real
+  board to that position, and the move currently shown is highlighted.
+  Long lines wrap inside narrow sidebars.
+- **Multiple engine lines:** the panel lists up to three ranked lines with
+  their evaluation (or mate score), SAN and a play button. The two
+  lines already stored by the full-game review are reused first; **More
+  lines** requests a single extra on-demand search (up to MultiPV 3) that is
+  cached per position and never runs during a full-game analysis. If an old
+  cache holds only one line, that one line is shown — lines are never
+  fabricated.
+- **Extend line:** at the end of a continuation, asks the engine for a deeper
+  continuation from the final position (reusing any cached evaluation there)
+  and appends it. Lines are never extended past checkmate, stalemate or draw.
+- **Honest integration:** every continuation move is validated with chess.js
+  before it is played and materialized as variation nodes in the existing
+  review tree, so replaying a line never creates duplicate nodes, and the
+  played game's grades, accuracy and stats are untouched. Continuation moves
+  themselves receive no invented classifications or evaluations; if you
+  revisit them by hand afterwards, the normal variation analysis grades them.
+
+### Native board integration
+
+Playback drives the page's own `wc-chess-board` game object through the
+existing MAIN-world bridge. Before each command the bridge checks that the
+same board still reports a completed game at the expected FEN. Playback is
+restricted to game-record and analysis URLs, never the `/play` surface. Moves must
+match the board's legal-move list, and the extension checks the resulting
+position afterwards. Stepping backwards uses Chess.com's
+documented keyboard navigation (the same arrow keys the site itself handles)
+or its move-list rows — no coordinate clicks. If the required native
+interfaces are unavailable or a navigation cannot be confirmed, playback
+stops and the extension resumes tracking the board's actual position.
+
+Because chess.com's board internals are undocumented and the live site is
+behind Cloudflare (automated verification requests return HTTP 403), the
+playback behaviour is verified by the local Brave/Playwright harness against
+a chess.com-like board simulation, and the bridge fails honestly if the real
+site differs. To verify manually on Chess.com: open a **finished** game,
+open **AdiNalysis**, seek to a mistake, click **Show best line** and confirm
+the board plays the engine's moves, pause/resume and change speed, click an
+individual move in the line, click **Return**, and confirm the report's
+accuracy and grades are unchanged. Repeat for **Show consequence**, from
+a nested variation, and with the board flipped. On an unfinished game, the
+review and playback controls should not appear.
 
 ## Move explanations
 
@@ -96,11 +166,12 @@ No extra engine searches, network calls or randomness are involved.
 
 | Component | Role |
 |---|---|
-| `page.js` and `content.js` | Read the game, check for a completed result, track the actual board position, and display the report in the sidebar. |
-| `content.css` | Style the AdiNalysis tab, responsive report, move badges and board annotations. |
+| `page.js` and `content.js` | Read the game, check for a completed result, track the actual board position, and display the report in the sidebar. `page.js` also exposes capability-checked native board playback commands (move, navigate) that are verified against the board's own position. |
+| `content.css` | Style the AdiNalysis tab, responsive report, move badges, board annotations and the continuation playback panel. |
 | `positions.js` and `lib/chess.js` | Match FEN / move history / rendered pieces to a legal move tree, identify deviations and variation branches, and cache results per position and move. |
-| `background.js` | Manage the offscreen document, relay review and variation requests, and clean up cached games. |
-| `offscreen.js` and `engine.js` | Parse the PGN and evaluate game and variation positions using up to six local Stockfish workers. |
+| `continuation.js` | Pure continuation helpers: chess.js-validated principal-variation replay (including castling, en passant, promotion and terminal positions), numbered SAN token formatting, engine-line extraction from stored packs (old and new cache shapes), and continuation start-position resolution. |
+| `background.js` | Manage the offscreen document, relay review, variation and continuation requests, and clean up cached games. |
+| `offscreen.js` and `engine.js` | Parse the PGN and evaluate game and variation positions using up to six local Stockfish workers, store full MultiPV lines (`contLines`) with evaluation packs, and run on-demand continuation searches (up to 3 lines, cached per position) that never run during a full-game review. |
 | `classify.js` and `openings.json` | Combine engine scores, tactical checks and opening names into move labels. SEE and hanging-piece results are cached with bounded caches and an optimised legal-attacker lookup. |
 | `tactics.js` | Board-geometry tactical detectors and validation helpers: hanging pieces, forks, pins, skewers, discovered attacks, double check, back-rank weakness, trapped pieces, overloaded defenders, removal/deflection/decoy, zwischenzug, sacrifices, promotions, passed pawns, mate and perpetual checks. |
 | `positional.js` | Conservative positional deltas: development, castling, castling rights, central control, mobility, pawn structure, open files, outposts, rook activity, bishop pair, exchanges, king safety and endgame king activity. |
@@ -132,13 +203,37 @@ scoring, and position / variation tree tracking, including FEN and rendered
 piece fallbacks, transpositions, special moves and nested PGN variations.
 They also include positive and negative detector cases for the tactical
 (`tests/tactics.test.mjs`) and positional (`tests/positional.test.mjs`)
-layers, and explanation tests (`tests/explain.test.mjs`) for all eleven
+layers, explanation tests (`tests/explain.test.mjs`) for all eleven
 classes, both colours, special moves, stalemate/perpetual checks, variation
 context, old cached reviews without `lines`/`secondWin`, stale/invalid input
-handling and cache-key coverage. The suite has 128 tests and does not load the
-extension in a browser. Browser integration (including explanation rendering,
-expandable details, variation clearing, cached-review restoration and board
-badges) is exercised separately with a local Brave/Playwright harness.
+handling and cache-key coverage, and continuation tests
+(`tests/continuation.test.mjs`) for chess.js-validated PV replay (castling,
+en passant, promotion, illegal and truncated lines, terminal positions),
+numbered SAN formatting, engine-line extraction from new and old cache shapes,
+continuation start-position resolution and duplicate-free replay. The suite
+also verifies the page bridge refuses unfinished games, stale positions and
+unlisted moves. These tests do not load the extension in a browser.
+
+Browser integration is exercised separately with a local Brave/Playwright
+harness (`ccr-publish-tools/check-tab.mjs`):
+`node check-tab.mjs --clean --branches --board --cont`. The `--cont` stage
+installs a chess.com-like stateful board simulation (move API, legal-move list,
+keyboard navigation, move-list clicks) and checks best-line and consequence
+start positions, automatic playback on the simulated board, pause/resume and
+the 2× speed, clicking individual continuation moves (including backwards),
+returning to the exact original position, switching engine lines, on-demand
+"More lines", repeated playback without duplicate tree nodes, rapid
+start/stop/jump cancellation, old cached reviews with a single stored line,
+and unfinished-game exclusion.
+
+Local Node benchmark: validating and converting two 17-ply PVs to SAN took
+5.9 ms median and 8.0 ms p95 over 150 runs, excluding Stockfish, rendering and
+board navigation. Full-game analysis still uses the same depth and MultiPV
+count; the new cache fields retain more of the output from those searches.
+In one Brave fixture run, the first move took 785 ms (including the deliberate
+start delay), playback at 2× averaged approximately 410 ms per ply, and
+seeking back from the end of a 21-ply line to its second move took 110 ms.
+These are local fixture measurements, not timings from Chess.com.
 
 Local Node benchmark of `explainMove` on a 30-ply synthetic review with varied
 grades (no engine search time included): about 48 ms average cold per move
@@ -153,7 +248,18 @@ The Opera Game analyzed in Brave using a local test board and sidebar:
 
 ## Version history
 
-Use `main` for installation. Version `0.11.0` adds local deterministic move
+Use `main` for installation. Version `0.11.1` adds **interactive engine
+continuations**: “Show best line”, “Show consequence” and “Show best
+continuation” actions in the move inspector that play the stored Stockfish
+lines move by move on the real Chess.com board through a capability-checked,
+verified page bridge; a compact playback panel with play/pause, previous,
+next, restart, jump to end, return to the original position and 0.5×/1×/2×
+speed; clickable numbered SAN notation with a current-move highlight; up to
+three ranked engine lines with on-demand extra searches (cached, never during
+a full-game review); an “Extend line” action that analyses deeper from the
+final position; and chess.js-validated, duplicate-free integration with the
+variation tree that leaves the original review data untouched. Version
+`0.11.0` adds local deterministic move
 explanations for all eleven classifications, including tactical/positional
 signal detection, alternative-move advice for bad moves, concept tags, an
 expandable “Why this grade?” breakdown, cached explanations across variations
