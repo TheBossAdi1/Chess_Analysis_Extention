@@ -53,6 +53,75 @@ toolbar button reopens **AdiNalysis**.
   original game's accuracy, estimated ratings, statistics, classifications and
   cached analysis are never changed by variation analysis.
 
+## Retry Mistakes
+
+On a **finished** game record or an `/analysis` page with a completed PGN:
+
+- Choose **Retry this move** on an eligible inaccuracy, mistake, miss or blunder,
+  or use **Retry mistakes** above the report. The game queue shows an eligible
+  count and supports player, grade, and phase filters and three orderings.
+  The default is largest mistakes first and your color when Chess.com identifies
+  you as one of the players. Otherwise the default is both players. Phase
+  filtering is a heuristic based on move number and remaining material.
+- Make a move before seeing the recommendation. While training, AdiNalysis
+  hides its regular report and board annotations. Hints go from a concept to
+  the piece type to its starting square. **Reveal answer** shows the original
+  move, your attempts, the recommendation, comparable evaluations and
+  numbered SAN, without executing anything.
+- **Chess.com board:** on game records and `/analysis`, use the existing move
+  list to navigate when available. Start positions require an exact canonical
+  FEN; an attempt must follow a board interaction and be a legal single-move
+  child of that observed position. Native input, navigation and FEN support
+  vary by page. No retry uses automatic board playback.
+- **Local training board:** the same supported page types offer an expandable,
+  flippable board as a fallback. Select a piece and destination, then a promotion
+  piece if needed. Use Tab or the arrow keys to reach squares. It does not update
+  or replace Chess.com’s board. No retry modes are enabled on `/play` or incomplete
+  games. Chess.com’s own UI is outside AdiNalysis’s concealment controls.
+- Skip, revisit, or retry positions; exit and later resume the latest unfinished
+  session for the same game. The summary distinguishes independent solutions,
+  assisted solutions, reveals and skips. Reveals can include positions already
+  solved. Retrying a seen answer does not count as an independent solve.
+
+### How attempts are accepted
+
+Training uses the saved review’s Stockfish version, depth and two-line MultiPV
+settings. It reuses scored MultiPV lines or matching cached position evaluations;
+unrated moves get a search of the resulting position. Scores are normalized to
+the mover for comparisons, shown from White’s perspective in the UI.
+
+| Result | Rule |
+|---|---|
+| Best move | The verified top recommendation. Repeating the original inferior move is not a solution. |
+| Equally strong | Improves on the played move and is at most 2 win-probability percentage points and 45 centipawns below the reference, or preserves a forced win regardless of mate length. Escaping a forced loss can also qualify when within 5 points of the reference. When all moves lose by force, a slower mate for the opponent can match the reference. |
+| Good improvement | At least 4 points better than the played move, at most 6 points and 100 centipawns below the reference. Mate is treated separately from centipawns. |
+| Insufficient / incorrect | Improving but outside the acceptable range; or failing to improve or losing the reference's forced win. |
+
+These are conservative training thresholds, not new review grades. The eleven
+classifications, original accuracy and estimated ratings are unchanged.
+
+### Saved training progress
+
+`adinalysis_persist_retry_<encoded game key>` is a local, versioned record
+(`schema: 1`) containing sessions keyed by UUID. Each session has a revision,
+creation/update timestamps, queue, cursor, progress, and active/summary/finished
+status. Each queued position stores its starting FEN, original move and grade,
+color, phase, engine settings, and compact reference/played evals with up to 24
+plies of PV. Progress stores attempted UCIs/SAN and verdicts (up to 40 attempts),
+hint count, last-attempt time, reveal state and completion status. It does not
+store full-game analysis per attempt.
+
+The service worker serializes writes and rejects stale revisions from another
+tab. Training survives seven-day analysis-cache expiry. Quota errors leave
+previous progress intact and allow practice to continue in memory.
+
+**Manual check on Chess.com:** open a completed game at a mistake, start a
+retry, and confirm AdiNalysis hides its review. Verify the starting position
+and try a manual move, or switch to **Use local training board**. Try the
+hints, reveal the answer, then close and reopen the review to resume. Test a
+flipped board and verify the feature disappears when you leave for `/play`.
+Cloudflare blocked automated access; the Brave checks use a local fixture.
+
 ## Interactive engine continuations
 
 v0.11.1 turns the stored engine lines into a demonstration on the actual
@@ -173,6 +242,8 @@ No extra engine searches, network calls or randomness are involved.
 | `content.css` | Style the AdiNalysis tab, responsive report, move badges, board annotations and the continuation playback panel. |
 | `positions.js` and `lib/chess.js` | Match FEN / move history / rendered pieces to a legal move tree, identify deviations and variation branches, and cache results per position and move. |
 | `continuation.js` | Pure continuation helpers: chess.js-validated principal-variation replay (including castling, en passant, promotion and terminal positions), numbered SAN token formatting, engine-line extraction from stored packs (old and new cache shapes), and continuation start-position resolution. |
+| `training.js`, `training-eval.js`, `training-hints.js` | Retry queue, legal attempt checks, conservative acceptance policy, and engine-backed hints and comparison. |
+| `training-ui.js`, `training-storage.js` | Sidebar and local fallback board, stale-request cancellation, resume and versioned progress. |
 | `storage.js` | Versioned storage: compact game summaries, separate seven-day engine caches, backwards-compatible cache lookup keyed by starting FEN and played moves, and safe storage operations. Other persistent namespaces are reserved, not implemented features. |
 | `background.js` | Manage the offscreen document, isolate variation and continuation cancellation, and serialize migration, expiry and review writes across tabs. |
 | `offscreen.js` and `engine.js` | Parse the PGN and evaluate game and variation positions using up to six local Stockfish workers, isolate variation and continuation cancellation sessions, store full MultiPV lines (`contLines`) with evaluation packs, and run on-demand continuation searches (up to 3 lines, cached per position) that never run during a full-game review. |
@@ -220,7 +291,10 @@ not load the extension in a browser.
 
 Browser integration is exercised separately with a local Brave/Playwright
 harness (`ccr-publish-tools/check-tab.mjs`):
-`node check-tab.mjs --clean --branches --board --cont`. The `--cont` stage
+`node check-tab.mjs --clean --branches --board --cont --retry`. The `--retry`
+stage checks manual native attempts, the local board, concealment, hints,
+uncached Stockfish evaluation, reveal, progress restoration and unfinished
+exclusion. The `--cont` stage
 installs a chess.com-like stateful board simulation (move API, legal-move list,
 keyboard navigation, move-list clicks) and checks best-line and consequence
 start positions, automatic playback on the simulated board, pause/resume and
@@ -229,6 +303,12 @@ returning to the exact original position, switching engine lines, on-demand
 "More lines", repeated playback without duplicate tree nodes, rapid
 start/stop/jump cancellation, old cached reviews with a single stored line,
 and unfinished-game exclusion.
+
+Across three local Brave Opera Game runs, retry setup took 90–93 ms (Start
+button to visible position), a cached attempt 2.5–2.7 ms, an uncached
+depth-17 attempt 450–460 ms, and the first hint 6.6–11.5 ms. These are sample
+measurements, not live Chess.com timings; Stockfish search time depends on
+the position.
 
 Local Node benchmark: validating and converting two 17-ply PVs to SAN took
 5.9 ms median and 8.0 ms p95 over 150 runs, excluding Stockfish, rendering and
@@ -259,11 +339,14 @@ separate directory and pass that directory to
 
 The Opera Game analyzed in Brave using a local test board and sidebar:
 [AdiNalysis](screenshots/AdiNalysis.png) · [Great move](screenshots/board-great.png) ·
-[Knight arrows](screenshots/board-knight.png)
+[Knight arrows](screenshots/board-knight.png) · [Retry Mistakes: local board and third hint](screenshots/retry-mistakes.png)
 
 ## Version history
 
-Use `main` for installation. Version `0.11.2` strengthens the **foundation,
+Use `main` for installation. Version `0.11.3` adds **Retry Mistakes**: single
+moves and filtered queues, verified manual board interaction and a local
+fallback, fair-play guards, progressive hints, engine-backed scoring, and
+resumable progress that does not change the report. Version `0.11.2` strengthens the **foundation,
 performance and stability**: separate cancellation lanes for variation and
 continuation requests in `background.js` and `offscreen.js`; a versioned
 storage layer (`storage.js`) separating ephemeral 7-day `game_*` caches from

@@ -97,7 +97,7 @@ describe('foundation — bounded LRU cache eviction', () => {
 describe('foundation — concurrent variation and continuation cancellation lanes', () => {
   it('background.js isolates variation-cancel from continuation requests', async () => {
     const bgSrc = readFileSync(new URL('../background.js', import.meta.url), 'utf8')
-      .replace(/^import\s+.*from\s+['"]\.\/storage\.js['"];?\s*/m, '');
+      .replace(/^import .*$/gm, '');
     let listener = null;
     const sentToRuntime = [];
     const sentToTab = [];
@@ -129,6 +129,7 @@ describe('foundation — concurrent variation and continuation cancellation lane
     });
     const sender = { tab: { id: 7 } };
     listener({ type: 'variation', continuation: true, id: 'cont-1', fen: 'start' }, sender);
+    listener({ type: 'variation', training: true, id: 'training-1', fen: 'start' }, sender);
     listener({ type: 'variation', continuation: false, id: 'var-1', fen: 'start' }, sender);
     await new Promise((r) => setTimeout(r, 20));
     listener({ type: 'variation-cancel', continuation: false, id: 'var-1' }, sender);
@@ -143,6 +144,7 @@ describe('foundation — concurrent variation and continuation cancellation lane
     listener({ type: 'variation-done', continuation: true, id: 'cont-1', tabId: 7, lines: [] }, {});
     assert.equal(sentToTab.length, 1);
     assert.equal(sentToTab[0].msg.id, 'cont-1');
+    assert.ok(sentToRuntime.some(m => m.id === 'training-1' && m.type === 'variation-run' && m.training));
   });
 
   it('stopping an offscreen variation leaves the running continuation alive', async () => {
@@ -186,7 +188,7 @@ describe('foundation — concurrent variation and continuation cancellation lane
 describe('foundation — single-writer storage pipeline', () => {
   it('serializes review writes across tabs before relaying completion', async () => {
     const source = readFileSync(new URL('../background.js', import.meta.url), 'utf8')
-      .replace(/^import\s+.*from\s+['"]\.\/storage\.js['"];?\s*/m, '');
+      .replace(/^import .*$/gm, '');
     let listener, release, begin;
     const gate = new Promise(resolve => { release = resolve; });
     const begun = new Promise(resolve => { begin = resolve; });

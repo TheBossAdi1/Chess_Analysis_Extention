@@ -348,6 +348,41 @@
 }
 
 /* The per-move dots, appended inside chess.com's own .node elements. */
+[data-ccr-training] :is(#ccr-board-layer, .ccr-mark) { display: none !important; }
+[data-ccr-training] .node.ccr-cur { outline: none !important; }
+#ccr-sum .ccr-retry-entry { margin: 12px clamp(12px, 4.7cqw, 30px) 0; }
+#ccr-sum .ccr-training {
+  direction: ltr; unicode-bidi: isolate; padding: 14px clamp(10px, 4.7cqw, 26px);
+  color: #ecebe9; font-size: .86em; font-weight: 500; line-height: 1.45;
+}
+#ccr-sum .ccr-training header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#ccr-sum .ccr-training h3, #ccr-sum .ccr-training h4 { margin: 0; }
+#ccr-sum .ccr-training p { margin: 8px 0; }
+#ccr-sum .ccr-training progress { width: 100%; accent-color: #81b64c; }
+#ccr-sum .ccr-retry-controls { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; align-items: center; }
+#ccr-sum .ccr-training fieldset { display: flex; flex-wrap: wrap; gap: 4px 10px; border: 1px solid #5b5753; border-radius: 5px; }
+#ccr-sum .ccr-training :is(button:not([data-square]), select) {
+  background: #373633; color: #d7edbf; border: 1px solid #5c7650; border-radius: 5px;
+  font: inherit; padding: 4px 7px; cursor: pointer;
+}
+#ccr-sum .ccr-training button:disabled { opacity: .48; cursor: default; }
+#ccr-sum .ccr-training button:focus-visible { outline: 2px solid #b0db89; outline-offset: -2px; }
+#ccr-sum .ccr-retry-board {
+  display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); width: min(100%, 400px);
+  overflow: hidden; border-radius: 5px; margin: 7px auto;
+}
+#ccr-sum .ccr-retry-board button {
+  border: none; padding: 0; display: grid; place-items: center; aspect-ratio: 1; min-height: 0;
+  font: clamp(13px, 8cqw, 35px)/1 serif; cursor: pointer;
+}
+#ccr-sum .ccr-retry-board .light { background: #ebecd0; }
+#ccr-sum .ccr-retry-board .dark { background: #779556; }
+#ccr-sum .ccr-retry-board .w { color: #fff; text-shadow: 0 1px 2px #202020, 1px 0 1px #202020; }
+#ccr-sum .ccr-retry-board .b { color: #232323; text-shadow: 0 0 1px #eee; }
+#ccr-sum .ccr-retry-board :is([aria-pressed="true"], .clue) { box-shadow: inset 0 0 0 3px #f7c631; }
+#ccr-sum .ccr-retry-answer, #ccr-sum .ccr-retry-hint { padding: 8px; background: #373633; border-radius: 5px; }
+#ccr-sum .ccr-retry-san { direction: ltr; unicode-bidi: isolate; overflow-wrap: anywhere; }
+
 .node .ccr-mark {
   display: inline-flex; align-items: center; justify-content: center;
   width: 15px; height: 15px; margin-left: 4px; border-radius: 50%;

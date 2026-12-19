@@ -1,6 +1,7 @@
 // Service worker: owns the offscreen engine document and relays its messages
 // back to the tab that requested the analysis.
 import { ensureSchema, maintainStorage, buildGameSummary, saveGameSummary, saveGameCache } from './storage.js';
+import { writeRetry } from './training-storage.js';
 
 let creating = null;
 
@@ -45,7 +46,8 @@ async function toOffscreen(msg, tries = 10, stillNeeded = () => true) {
 // continuation searches never cancel each other while starting or running.
 const latestVariation = new Map();
 const latestContinuation = new Map();
-const laneFor = (msg) => (msg?.continuation ? latestContinuation : latestVariation);
+const latestTraining = new Map();
+const laneFor = (msg) => msg.training ? latestTraining : msg.continuation ? latestContinuation : latestVariation;
 
 // Single writer across tabs: serialize migration, expiry, quota eviction and
 // the history read/modify/write so concurrent reviews cannot lose summaries.
@@ -59,6 +61,14 @@ function storageJob(job) {
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (!msg) return;
 
+  if (msg.type === 'retry-save' && sender.tab) {
+    const reply = result => chrome.tabs.sendMessage(sender.tab.id, {
+      type: 'retry-saved', id: msg.id, result,
+    }, { frameId: sender.frameId ?? 0 }).catch(() => {});
+    storageJob(() => writeRetry(msg.session, undefined, msg.expectedRevision))
+      .then(reply, () => reply({ ok: false, error: 'storage-unavailable' }));
+    return;
+  }
   if (msg.type === 'variation' || msg.type === 'variation-cancel') {
     const tabId = sender.tab?.id;
     if (tabId == null) return;
@@ -70,6 +80,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
         tabId,
         id: msg.id,
         continuation: !!msg.continuation,
+        training: !!msg.training,
       }).catch(() => {});
       return;
     }
@@ -90,6 +101,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
         type: 'variation-error',
         id: msg.id,
         continuation: !!msg.continuation,
+        training: !!msg.training,
       }).catch(() => {});
     });
     return;

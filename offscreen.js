@@ -64,11 +64,12 @@ let queued = null;
 let running = false;
 const branches = new Map();
 const contSessions = new Map();
+const trainingSessions = new Map();
 const positions = new Map();
 // On-demand continuation searches (never part of the full-game review):
 // `${depth}:${count}:${fen}` -> { lines }, plus one cancellable session per tab.
 const continuations = new Map();
-const sessionsFor = (msg) => (msg?.continuation ? contSessions : branches);
+const sessionsFor = (msg) => msg.training ? trainingSessions : msg.continuation ? contSessions : branches;
 
 function remember(key, value) {
   if (positions.size >= 512) positions.delete(positions.keys().next().value);
@@ -100,7 +101,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     if (msg.type === 'variation-stop') return;
     const session = { id: msg.id, cancelled: false, continuation: !!msg.continuation };
     lane.set(msg.tabId, session);
-    const runJob = msg.continuation ? runContinuation : runVariation;
+    const runJob = msg.training ? runTraining : msg.continuation ? runContinuation : runVariation;
     runJob(msg, session).catch((err) => {
       if (session.cancelled) return;
       console.error('[AdiNalysis] variation', err);
@@ -109,6 +110,7 @@ chrome.runtime.onMessage.addListener((msg) => {
         id: msg.id,
         tabId: msg.tabId,
         continuation: !!msg.continuation,
+        training: !!msg.training,
       });
     }).finally(() => {
       if (lane.get(msg.tabId) === session) lane.delete(msg.tabId);
@@ -211,6 +213,17 @@ async function runVariation({ tabId, id, fen, line, depth, previousLoss, before 
   send({ type: 'variation-done', tabId, id, fen, after: chess.fen(), ...result });
 }
 
+async function runTraining({ tabId, id, fen, uci, depth, before }, session) {
+  const chess = new Chess(fen);
+  if (chess.isGameOver() || !Number.isInteger(depth) || depth < 1 || depth > 25) throw Error('Invalid retry position');
+  const move = chess.move(uci);
+  if (move.lan !== uci || move.captured === 'k') throw Error('Illegal retry move');
+  // Grade only the resulting position, using the same two-line settings as
+  // the saved reference. Reuse the normal review/variation position cache.
+  const result = await evaluate([move], depth, session, null, null, before, false);
+  if (result && !session.cancelled) send({ type: 'variation-done', training: true, id, tabId,
+    fen, uci, depth, after: move.after, score: result.evals[1] });
+}
 // One extra MultiPV search (up to 3 lines) for the continuation feature.
 // Never runs during a full-game review — only when the user asks for more
 // or deeper lines — and its result is cached per position, depth and count.
@@ -286,7 +299,7 @@ function pack(fen, e, rawLines, turn) {
 }
 
 // Search nodes once per full FEN and depth. Move grading stays path-specific.
-async function evaluate(moves, depth, session, progress, previousLoss, before) {
+async function evaluate(moves, depth, session, progress, previousLoss, before, grade = true) {
   const fens = [moves[0].before, ...moves.map(m => m.after)];
   const key = fen => `${depth}:${fen}`;
   const values = new Map();
@@ -329,6 +342,7 @@ async function evaluate(moves, depth, session, progress, previousLoss, before) {
   }
   if (session.cancelled) return null;
   const evals = fens.map(fen => values.get(fen));
+  if (!grade) return { evals };
   // A branch inherits the loss on the move immediately before the fork.
   const marks = [];
   for (const [i, move] of moves.entries()) {

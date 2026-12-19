@@ -17,13 +17,14 @@ Guidance for AI coding agents and contributors working on **AdiNalysis**, a free
 | File | Role |
 |---|---|
 | `manifest.json` | MV3 manifest (`minimum_chrome_version: 116`, permissions: `storage`, `offscreen`). |
-| `background.js` | Module service worker: manages offscreen document lifecycle, keeps **separate** cancellation lanes for `variation` and `continuation` requests, migrates storage schema (`ensureSchema`), and expires ephemeral `game_*` caches (`cleanupGameCache`). |
-| `offscreen.html` / `offscreen.js` | Runs Stockfish 17 lite inside extension CSP (`'wasm-unsafe-eval'`). Separate `branches` and `contSessions` maps per tab; stores full MultiPV lines under `contLines` without altering `pack.lines`. |
+| `background.js` | Module service worker: manages offscreen lifecycle, isolates variation, continuation and training cancellation, and serializes persistent writes and cache cleanup. |
+| `offscreen.html` / `offscreen.js` | Runs Stockfish 17 lite inside extension CSP (`'wasm-unsafe-eval'`). Separate per-tab variation, continuation and training sessions; stores full MultiPV lines under `contLines` without altering `pack.lines`. |
 | `engine.js` | UCI worker wrapper (`Engine`, `EnginePool`, up to 6 workers). Sends `ucinewgame` + `isready` before every search for deterministic, hash-independent evals. |
 | `storage.js` | Versioned storage foundation (`SCHEMA_VERSION = 1`). Separates ephemeral `game_*` caches (7-day TTL, quota-evictable oldest-first) from persistent `adinalysis_meta` and `adinalysis_persist_*` records (history, stats, retry progress, puzzles, repertoire, preferences). Exports `playedLine`, `stableId`, `legacyStableId`, `canonicalGameKey`, `buildGameSummary`, `saveGameSummary`, `loadGameCache`, `saveGameCache`, `ensureSchema`, `cleanupGameCache`. |
 | `classify.js` | WintrChess-faithful 11-class move classifier, opening book lookup (`openings.json`), LRU-bounded SEE/hanging caches (`SEE_CACHE_MAX = 6000`), and accuracy aggregation. |
 | `positions.js` | `ReviewTree` and `renderedPlacement()`: path-specific variation tree, transpositions, nested PGN indexing, DOM/FEN reconciliation. |
 | `continuation.js` | Pure chess.js-validated PV replay, numbered SAN token formatting, `packLines` (new & legacy caches), and `originFor`. |
+| `training*.js` | Retry queue, independent acceptance logic, hints, sidebar/local-board controls and versioned progress. Keep training state out of `content.js`; it supplies read-only review context and native navigation/observation. |
 | `tactics.js` | Pure tactical detectors (`buildContext`, read-only `ctxBoard` reuse, single-pass `overloadedDefenders`). Never mutate `ctx.beforeChess` or `ctx.afterChess`. |
 | `positional.js` | Conservative positional detectors reusing `ctxBoard`. |
 | `explain.js` | Deterministic explanation generator (`explainMove`, `explanationKey`) over all 11 classes. |
@@ -37,6 +38,7 @@ Guidance for AI coding agents and contributors working on **AdiNalysis**, a free
 - **Persistent tier:** `adinalysis_meta` and `adinalysis_persist_*` (`history`, `stats`, `retry`, `puzzles`, `repertoire`, `prefs`) are **never** touched by cleanup or quota eviction.
 - **Identity:** On `/analysis`, `stableId(pgn)` hashes the starting FEN and normalized mainline. `loadGameCache()` checks the legacy raw-PGN key and can match older records after headers or variations change.
 - **Error handling:** Keep review writes and maintenance in the service worker's storage queue. Never expire or evict migration sources if storing their summaries failed. Do not add `unlimitedStorage` unless genuinely necessary.
+- **Retry progress:** `adinalysis_persist_retry_<encoded game key>` stores schema-1 snapshots with optimistic revisions. Never evict training history from the cache cleanup path. Training analysis uses its own cancellation lane and the review's search settings; no automatic board writes.
 
 ## Performance Guidelines
 
@@ -60,7 +62,7 @@ Guidance for AI coding agents and contributors working on **AdiNalysis**, a free
   Located outside this repo at `/home/boss/Desktop/ai/ccr-publish-tools/`:
   ```bash
   cd /home/boss/Desktop/ai/ccr-publish-tools
-  node check-tab.mjs --clean --branches --board --cont
+  node check-tab.mjs --clean --branches --board --cont --retry
   ```
   Note: `check-tab.mjs` copies this repository into `local-extension/`, rewrites `manifest.json` `matches` to `http://localhost/*`, and drives headless Brave against a simulated Chess.com page. `--clean` uses a fresh browser profile so it cannot load stale service worker or offscreen scripts.
 
@@ -68,17 +70,16 @@ Guidance for AI coding agents and contributors working on **AdiNalysis**, a free
 
 1. Bump `version` in `manifest.json`.
 2. Update `README.md` (and `AGENTS.md` if architecture/constraints changed).
-3. Run `node --test` and the external Brave harness (`check-tab.mjs --clean --branches --board --cont`).
+3. Run `node --test` and the external Brave harness (`check-tab.mjs --clean --branches --board --cont --retry`).
 4. Commit cleanly, create an annotated/lightweight tag (`vX.Y.Z`), and push `main` and the tag.
 
 ## Upcoming Roadmap
 
 New features should live in dedicated, testable ES modules loaded dynamically from `content.js` (keeping `content.js` thin):
 
-1. Retry Mistakes (builds on `adinalysis_persist_retry`)
-2. Advanced game statistics (builds on `adinalysis_persist_stats` & `history`)
-3. Engine customization (builds on `adinalysis_persist_prefs`)
-4. Personalized puzzles generated from completed games (`adinalysis_persist_puzzles`)
-5. Player performance dashboard (`adinalysis_persist_history` & `stats`)
-6. Opening repertoire trainer (`adinalysis_persist_repertoire`)
-7. Public release preparation (icons, gating `data-ccr-debug`, deciding fate of `review.html`/`review.js`)
+1. Advanced game statistics (builds on `adinalysis_persist_stats` & `history`)
+2. Engine customization (builds on `adinalysis_persist_prefs`)
+3. Personalized puzzles generated from completed games (`adinalysis_persist_puzzles`)
+4. Player performance dashboard (`adinalysis_persist_history` & `stats`)
+5. Opening repertoire trainer (`adinalysis_persist_repertoire`)
+6. Public release preparation (icons, gating `data-ccr-debug`, deciding fate of `review.html`/`review.js`)

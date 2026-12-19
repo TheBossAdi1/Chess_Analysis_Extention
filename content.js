@@ -124,6 +124,7 @@
       moveTimestamps: null,
       bottomColor: null,
       players: null,
+      reviewer: fromBoard?.username || null,
     };
 
     if (cur && cur.id) {
@@ -400,6 +401,7 @@
 
   function selectReview(open) {
     reviewOpen = open;
+    if (!open) training?.close();
     // Closing the panel stops the playback automatically (the board stays
     // where it is; Chess.com's move list still navigates from there).
     if (!open && (playback || playbackIntent)) exitPlayback('silent');
@@ -456,7 +458,8 @@
     panel.setAttribute('role', 'tabpanel');
     panel.setAttribute('aria-labelledby', 'ccr-tab');
     panel.tabIndex = 0;
-    panel.innerHTML = '<div class="ccr-status" role="status"></div><div class="ccr-body"></div>';
+    panel.innerHTML = '<div class="ccr-status" role="status"></div><div class="ccr-retry-entry" hidden></div>' +
+      '<div class="ccr-body"></div><section class="ccr-training" dir="ltr" hidden></section>';
     if (getComputedStyle(host).position === 'static') host.setAttribute('data-ccr-host', '');
     row.setAttribute('data-ccr-row', getComputedStyle(row).display.includes('grid') ? 'grid' : 'flex');
     item.after(button);
@@ -478,6 +481,11 @@
       if (e.key === 'Escape') { selectReview(false); button.focus(); }
     });
     panel.addEventListener('click', (e) => {
+      const retry = e.target.closest('[data-open-retry]');
+      if (retry) {
+        openRetry(retry.dataset.openRetry === 'move');
+        return;
+      }
       const arrow = e.target.closest('.ccr-arrow-toggle');
       if (arrow) {
         state.showArrow = !state.showArrow;
@@ -634,6 +642,15 @@
     if (!el) return;
 
     const status = el.querySelector('.ccr-status');
+    const trainingOn = !!training?.active();
+    el.querySelector('.ccr-body').hidden = trainingOn;
+    document.documentElement.toggleAttribute('data-ccr-training', trainingOn);
+    training?.mount(el.querySelector('.ccr-training'));
+    const entry = el.querySelector('.ccr-retry-entry');
+    entry.hidden = trainingOn || !trainingParts?.reviewRoute(location.pathname) || !reviewOpen ||
+      (!state.marks && !savedRetry);
+    setHtml(entry, entry.hidden ? '' : '<button type="button" class="ccr-act" data-open-retry="game">Retry mistakes</button>');
+    if (trainingOn) { status.hidden = true; return; }
     status.hidden = state.status === 'done';
     if (!state.marks || !state.labels) {
       paintDebug(el);
@@ -1071,6 +1088,7 @@
   // resize/scroll/board-resize handlers so the fixed overlay tracks the board.
   function paintBoardIcon() {
     if (!state.marks) return;
+    if (training?.active()) return;
     const board = boardEl();
     const layer = ensureBoardLayer();
     const badge = layer.querySelector('.ccr-badge');
@@ -1278,9 +1296,12 @@
     const curEv = cursorEval();
     const before = evalBeforeCursor();
     // Skip rebuilding explanation strings and DOM markup when nothing changed.
+    const retryEdge = branch || tree?.main[state.cur];
+    const canRetry = !!trainingParts && !!retryEdge?.parent && BAD.includes(move?.cls) &&
+      !!before?.best && before.best !== retryEdge.uci && Number.isFinite(curEv?.win);
     const inspectSig = [
       state.key, state.marks, state.labels, tree, branch, move, before, curEv,
-      ply, tracking, explainModule, contModule, playbackUnavailable,
+      ply, tracking, explainModule, contModule, playbackUnavailable, canRetry,
       flashNote, state.times, lineCache.get(`${state.depth}:3:${tree?.current?.fen}`),
     ];
     if (unchanged(inspectorInputs, box, inspectSig)) return;
@@ -1330,7 +1351,8 @@
       explanationHtml(explanation, before, cursorEval(), buttons.best) +
       (sub ? `<div class="ccr-inspect-sub" title="${esc(full)}">${esc(sub)}</div>` : '') +
       (flashNote ? `<div class="ccr-flash">${esc(flashNote.text)}</div>` : '') +
-      (actions ? `<div class="ccr-actions">${actions}</div>` : '') + buttons.fallback;
+      (actions || canRetry ? `<div class="ccr-actions">${actions}${canRetry ?
+        '<button type="button" class="ccr-act" data-open-retry="move">Retry this move</button>' : ''}</div>` : '') + buttons.fallback;
     setHtml(box, html);
   }
 
@@ -1639,6 +1661,57 @@
 
   /* ------------------------------------------------------ review cursor --- */
 
+  let training, trainingParts, trainingLoad, savedRetry;
+  async function prepareRetry(payload) {
+    try {
+      trainingLoad ||= Promise.all(['training.js', 'training-ui.js', 'training-storage.js']
+        .map(name => import(chrome.runtime.getURL(name)))).catch(err => { trainingLoad = null; throw err; });
+      const [model, ui, backing] = await trainingLoad;
+      if (payload !== state.payload) return;
+      trainingParts = model;
+      training ||= ui.createTraining({
+        valid: ctx => !!ctx && reviewOpen && alive() && state.payload === ctx.payload && state.key === ctx.game &&
+          location.href === ctx.url && boardEl() === ctx.board && model.reviewRoute(location.pathname),
+        async verify(ctx, observed) {
+          const current = observed === undefined ? await boardPgn() : observed;
+          return !!storageModule && isFinished(current?.pgn) && isFinished(ctx.payload.pgn) &&
+            storageModule.analysisIdentity(current.pgn) === storageModule.analysisIdentity(ctx.payload.pgn) &&
+            location.href === ctx.url;
+        },
+        modeChanged: () => { lastSnapshot = ''; paint(); probePosition(); },
+        seek(p) { if (p.main) goToBoard(p.ply - 1); lastSnapshot = ''; probePosition(); },
+        restore(ctx) { if (ctx.original?.main) goToBoard(ctx.original.ply); },
+        send: async msg => chrome.runtime.sendMessage(msg),
+      });
+      const sessions = await backing.readRetries(state.key);
+      if (payload !== state.payload) return;
+      savedRetry = sessions.some(s => s.status !== 'finished');
+      paint();
+    } catch (err) {
+      if (alive()) console.warn('[AdiNalysis] retry training unavailable', err);
+    }
+  }
+
+  function openRetry(individual) {
+    if (!training || !state.payload || !trainingParts.reviewRoute(location.pathname) || !isFinished(state.payload.pgn)) return;
+    const data = state.payload;
+    const current = tree?.current;
+    const candidate = individual ? trainingParts.retryPosition(branch || tree?.main[state.cur], state.depth) : null;
+    if (individual && !candidate) return;
+    const user = data.reviewer?.toLowerCase();
+    const mine = user && ['w', 'b'].find(side => playerName(side).toLowerCase() === user);
+    exitPlayback('silent');
+    cancelBranch();
+    training.open({
+      game: state.key, payload: data, original: current, url: location.href, board: boardEl(),
+      mine, flipped: boardFlipped(boardEl()), nativeAvailable: tracking && !!nativeFen,
+      candidates: tree?.main.flatMap(n => {
+        const p = trainingParts.retryPosition(n, state.depth);
+        return p ? [p] : [];
+      }) || [],
+    }, candidate).catch(err => { training.close(); console.warn('[AdiNalysis] retry setup failed', err); });
+  }
+
   // state.cur, state.marks and state.evals always describe the played game.
   // The cursor can temporarily point at a different edge, or at nothing while
   // the board is changing. Never fall through to a same-index mainline score.
@@ -1749,6 +1822,7 @@
   }
 
   function probePosition() {
+    training?.guard();
     if (!tree || !alive()) return;
     const board = boardEl();
     if (!board || location.pathname !== new URL(state.payload.url).pathname) {
@@ -2511,7 +2585,7 @@
         node = tree.resolve(snapshot);
       }
     }
-    if (!node) { lastSnapshot = ''; invalidatePosition(); return; }
+    if (!node) { training?.snapshot(snapshot); lastSnapshot = ''; invalidatePosition(); return; }
     const changed = checking || node !== tree.current;
 
     // A pending continuation starts as soon as the board reaches its origin.
@@ -2549,17 +2623,18 @@
       tree.current = node;
       branch = node.main ? null : node;
       if (node.main) state.cur = node.ply;
-      else if (!node.mark && !(playback && playback.nodes.includes(node))) {
+      else if (!node.mark && !training?.active() && !(playback && playback.nodes.includes(node))) {
         node.error = null;
         scheduleBranch(node);
       }
     }
     if (!changed && reviewOpen && branch && !branch.mark && !branch.error &&
-        !request && !playback && !playbackIntent) scheduleBranch(branch);
+        !request && !playback && !playbackIntent && !training?.active()) scheduleBranch(branch);
     if (selected && nodeSan(selected) === node.san) {
       if (branch && index < 0) variationNodes.set(selected, node);
       else variationNodes.delete(selected);
     }
+    training?.snapshot({ ...snapshot, node, evaluation: node.evaluation, depth: state.depth });
     if (applyBranch(node) || changed) paint();
   });
 
@@ -2599,6 +2674,8 @@
     state.done = 0;
     state.total = 0;
     state.error = null;
+    savedRetry = false;
+    loadStorage().then(() => prepareRetry(payload)).catch(() => {});
     paint();
 
     const cached = await cachedAnalysis(payload.id, payload.legacyId || null, payload.pgn);
@@ -2626,6 +2703,10 @@
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (!msg) return;
+    if (msg.training || msg.type === 'retry-saved') {
+      training?.receive(msg).catch(() => {});
+      return;
+    }
     if (msg.continuation && (msg.type === 'variation-done' || msg.type === 'variation-error')) {
       if (contReq && contReq.id === msg.id && (!msg.fen || msg.fen === contReq.fen)) {
         const lines = msg.type === 'variation-done' && Array.isArray(msg.lines) && msg.lines.length
@@ -2710,6 +2791,7 @@
   // every piece of our UI off the page (panel, move-list dots, current-move
   // outline, board badge) so nothing from the old game lingers.
   function clearReview() {
+    training?.close();
     stopTracking();
     cancelAnalysis();
     resetState();
@@ -2723,6 +2805,7 @@
   // Works on game pages and on /analysis (where there is no game id in the URL,
   // so the PGN itself is the identity).
   async function tick() {
+    training?.guard();
     if (!alive()) { clearInterval(timer); clearReview(); return; }
     if (busy) return;
     if (!document.querySelector('wc-chess-board, chess-board') && !listContainer()) {
@@ -2734,6 +2817,7 @@
     try {
       const fromBoard = await boardPgn();
       const pgn = fromBoard && fromBoard.pgn;
+      if (training?.active()) await training.check(fromBoard || null);
       if (!pgn) {
         // Board present but no PGN yet: usually a navigation in flight.
         // Only clear after two misses in a row, so a slow board load on
@@ -2812,6 +2896,7 @@
     }
   }
   function followNav(step) {
+    training?.nativeNavigation();
     if (!state.marks) return;
     if (playback || playbackIntent) exitPlayback('silent');
     if (tracking) { requestAnimationFrame(probePosition); return; }
@@ -2843,6 +2928,7 @@
   document.addEventListener('click', (e) => {
     if (!state.marks) return;
     if (e.target.closest && e.target.closest('#ccr-sum')) return;  // our own panel (graph, toggle)
+    if (e.isTrusted && !boardEl()?.contains(e.target)) training?.nativeNavigation();
     if (e.isTrusted && (playback || playbackIntent)) exitPlayback('silent');
     if (tracking) { requestAnimationFrame(probePosition); return; }
     scheduleDomSync();
@@ -2857,10 +2943,13 @@
   }, true);
 
   document.addEventListener('pointerdown', (e) => {
+    if (e.isTrusted && boardEl()?.contains(e.target)) training?.nativeInput();
     if (e.isTrusted && (playback || playbackIntent) && boardEl()?.contains(e.target))
       exitPlayback('silent');
   }, true);
   window.addEventListener('pagehide', () => exitPlayback('silent'));
+  window.addEventListener('pagehide', () => training?.close());
+  window.addEventListener('popstate', () => training?.guard());
 
   const timer = setInterval(tick, 2500);
   tick();
