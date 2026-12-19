@@ -17,9 +17,36 @@ export function canonicalFen(fen) {
   try { return new Chess(fen).fen(); } catch { return null; }
 }
 
+/**
+ * @typedef {Object} ReplayedMove
+ * @property {string} san
+ * @property {string} uci
+ * @property {string} from
+ * @property {string} to
+ * @property {string|null} promotion
+ * @property {'w'|'b'} color
+ * @property {string|null} captured
+ * @property {boolean} check
+ * @property {string} after
+ */
+
+/**
+ * @typedef {Object} ReplayResult
+ * @property {ReplayedMove[]} moves
+ * @property {boolean} complete
+ * @property {'mate'|'stalemate'|'draw'|null} terminal
+ * @property {'bad-input'|'bad-fen'|'illegal'|'terminal'|null} error
+ * @property {string|null} finalFen
+ */
+
 // Replay a UCI principal variation from `fen`, validating every move.
 // Stops at the first illegal move and never continues past a terminal
 // position, so callers can safely play the result move by move.
+/**
+ * @param {string} fen
+ * @param {string[]} uci
+ * @returns {ReplayResult}
+ */
 export function replayLine(fen, uci) {
   const out = { moves: [], complete: false, terminal: null, error: null, finalFen: null };
   if (!fen || !Array.isArray(uci)) { out.error = 'bad-input'; return out; }

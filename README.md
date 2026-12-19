@@ -104,9 +104,12 @@ restricted to game-record and analysis URLs, never the `/play` surface. Moves mu
 match the board's legal-move list, and the extension checks the resulting
 position afterwards. Stepping backwards uses Chess.com's
 documented keyboard navigation (the same arrow keys the site itself handles)
-or its move-list rows — no coordinate clicks. If the required native
-interfaces are unavailable or a navigation cannot be confirmed, playback
-stops and the extension resumes tracking the board's actual position.
+or its move-list rows — no coordinate clicks. If the capability check confirms
+the native interfaces are unavailable, playback controls are disabled and you
+can expand **Read engine lines** for ranked, numbered SAN. If navigation cannot
+be confirmed after playback starts, playback stops and the extension resumes
+tracking the board's actual position. Native Chess.com compatibility is deferred
+in v0.11.2; the fallback does not try to automate the board another way.
 
 Because chess.com's board internals are undocumented and the live site is
 behind Cloudflare (automated verification requests return HTTP 403), the
@@ -170,8 +173,9 @@ No extra engine searches, network calls or randomness are involved.
 | `content.css` | Style the AdiNalysis tab, responsive report, move badges, board annotations and the continuation playback panel. |
 | `positions.js` and `lib/chess.js` | Match FEN / move history / rendered pieces to a legal move tree, identify deviations and variation branches, and cache results per position and move. |
 | `continuation.js` | Pure continuation helpers: chess.js-validated principal-variation replay (including castling, en passant, promotion and terminal positions), numbered SAN token formatting, engine-line extraction from stored packs (old and new cache shapes), and continuation start-position resolution. |
-| `background.js` | Manage the offscreen document, relay review, variation and continuation requests, and clean up cached games. |
-| `offscreen.js` and `engine.js` | Parse the PGN and evaluate game and variation positions using up to six local Stockfish workers, store full MultiPV lines (`contLines`) with evaluation packs, and run on-demand continuation searches (up to 3 lines, cached per position) that never run during a full-game review. |
+| `storage.js` | Versioned storage: compact game summaries, separate seven-day engine caches, backwards-compatible cache lookup keyed by starting FEN and played moves, and safe storage operations. Other persistent namespaces are reserved, not implemented features. |
+| `background.js` | Manage the offscreen document, isolate variation and continuation cancellation, and serialize migration, expiry and review writes across tabs. |
+| `offscreen.js` and `engine.js` | Parse the PGN and evaluate game and variation positions using up to six local Stockfish workers, isolate variation and continuation cancellation sessions, store full MultiPV lines (`contLines`) with evaluation packs, and run on-demand continuation searches (up to 3 lines, cached per position) that never run during a full-game review. |
 | `classify.js` and `openings.json` | Combine engine scores, tactical checks and opening names into move labels. SEE and hanging-piece results are cached with bounded caches and an optimised legal-attacker lookup. |
 | `tactics.js` | Board-geometry tactical detectors and validation helpers: hanging pieces, forks, pins, skewers, discovered attacks, double check, back-rank weakness, trapped pieces, overloaded defenders, removal/deflection/decoy, zwischenzug, sacrifices, promotions, passed pawns, mate and perpetual checks. |
 | `positional.js` | Conservative positional deltas: development, castling, castling rights, central control, mobility, pawn structure, open files, outposts, rook activity, bishop pair, exchanges, king safety and endgame king activity. |
@@ -192,27 +196,27 @@ provide live-game assistance. It can request the PGN and move times from
 Chess.com using your existing browser session.
 
 The engine and opening book are bundled locally. No external analysis service
-or telemetry is used. Game records are cached in `chrome.storage.local`;
-the service worker removes records older than seven days when it starts.
+or telemetry is used. Ephemeral full-game caches (`game_*`) are stored in
+`chrome.storage.local` and expired after seven days (or evicted oldest-first if
+storage quota is reached). Compact game summaries are stored separately and
+survive cache expiry and eviction. Compatible older reviews are migrated before
+cleanup; a failed migration leaves its source reviews intact. If storage
+remains full, the report still works in memory but might not be retained after
+reload. There is no history dashboard in this release.
 
 ## Tests
 
-Run `node --test` from the repository root with Node.js 22.12+.
-These zero-dependency tests cover move classification, opening lookup, accuracy
-scoring, and position / variation tree tracking, including FEN and rendered
-piece fallbacks, transpositions, special moves and nested PGN variations.
-They also include positive and negative detector cases for the tactical
-(`tests/tactics.test.mjs`) and positional (`tests/positional.test.mjs`)
-layers, explanation tests (`tests/explain.test.mjs`) for all eleven
-classes, both colours, special moves, stalemate/perpetual checks, variation
-context, old cached reviews without `lines`/`secondWin`, stale/invalid input
-handling and cache-key coverage, and continuation tests
-(`tests/continuation.test.mjs`) for chess.js-validated PV replay (castling,
-en passant, promotion, illegal and truncated lines, terminal positions),
-numbered SAN formatting, engine-line extraction from new and old cache shapes,
-continuation start-position resolution and duplicate-free replay. The suite
-also verifies the page bridge refuses unfinished games, stale positions and
-unlisted moves. These tests do not load the extension in a browser.
+Run `node --test` from the repository root with Node.js 22.12+ (also run in CI
+via `.github/workflows/test.yml`). These zero-dependency tests cover move
+classification, opening lookup, accuracy scoring, position / variation tree
+tracking (including FEN and rendered piece fallbacks, transpositions, special
+moves and nested PGN variations), tactical and positional detectors, move
+explanations, continuation replay, the page bridge, and the v0.11.2 foundation
+suite (`tests/storage.test.mjs` and `tests/foundation.test.mjs`) covering schema
+migration, legacy cache fallback, quota-error eviction, persistent history
+retention, stable game identity, concurrent variation/continuation cancellation
+lanes, LRU cache eviction, castling detection, and RTL isolation. These tests do
+not load the extension in a browser.
 
 Browser integration is exercised separately with a local Brave/Playwright
 harness (`ccr-publish-tools/check-tab.mjs`):
@@ -235,10 +239,21 @@ start delay), playback at 2× averaged approximately 410 ms per ply, and
 seeking back from the end of a 21-ply line to its second move took 110 ms.
 These are local fixture measurements, not timings from Chess.com.
 
-Local Node benchmark of `explainMove` on a 30-ply synthetic review with varied
-grades (no engine search time included): about 48 ms average cold per move
-(median 29 ms, p95 169 ms, max 240 ms; ~1.45 s for the whole game), and about
-0.003 ms per move once the explanation cache is warm.
+Local comparison of `explainMove` on the 33-ply Opera Game with synthetic engine
+packs and six moves labeled mistakes, using seven fresh Node processes per
+version. No Stockfish search or UI time is included.
+
+| Metric | v0.11.1 | v0.11.2 |
+|---|---:|---:|
+| Median time for all 33 explanations | 911.4 ms | 287.6 ms |
+| Median time per move | 19.9 ms | 5.9 ms |
+| p95 time per move | 61.7 ms | 24.7 ms |
+
+The fixture's explanation objects were identical. A separate deterministic
+533-ply grading comparison across 11 games produced identical classifications,
+losses, and accuracy. To reproduce, extract `git archive v0.11.1` into a
+separate directory and pass that directory to
+`node benchmarks/foundation.mjs /path/to/baseline`.
 
 ## Screenshots
 
@@ -248,7 +263,20 @@ The Opera Game analyzed in Brave using a local test board and sidebar:
 
 ## Version history
 
-Use `main` for installation. Version `0.11.1` adds **interactive engine
+Use `main` for installation. Version `0.11.2` strengthens the **foundation,
+performance and stability**: separate cancellation lanes for variation and
+continuation requests in `background.js` and `offscreen.js`; a versioned
+storage layer (`storage.js`) separating ephemeral 7-day `game_*` caches from
+persistent `adinalysis_meta` / `adinalysis_persist_*` records with automatic
+schema migration, oldest-first quota eviction and compact game summaries;
+stable starting-FEN and mainline-based `/analysis` cache IDs with legacy raw-PGN fallback;
+correct start-position evaluation lookup and castling-rights checks; RTL bidi
+isolation for English explanations, SAN tokens and evaluation signs; shared
+read-only `Chess` reuse, single-pass `overloadedDefenders()`, LRU SEE caches,
+castling-loss short-circuiting and single-scan `paint()` guards; read-only
+numbered SAN when the native move API is unavailable; `AGENTS.md`, JSDoc definitions and a
+GitHub Actions test workflow (`.github/workflows/test.yml`). Version `0.11.1`
+adds **interactive engine
 continuations**: “Show best line”, “Show consequence” and “Show best
 continuation” actions in the move inspector that play the stored Stockfish
 lines move by move on the real Chess.com board through a capability-checked,

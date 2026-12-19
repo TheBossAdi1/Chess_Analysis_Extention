@@ -63,10 +63,12 @@ let active = null;
 let queued = null;
 let running = false;
 const branches = new Map();
+const contSessions = new Map();
 const positions = new Map();
 // On-demand continuation searches (never part of the full-game review):
 // `${depth}:${count}:${fen}` -> { lines }, plus one cancellable session per tab.
 const continuations = new Map();
+const sessionsFor = (msg) => (msg?.continuation ? contSessions : branches);
 
 function remember(key, value) {
   if (positions.size >= 512) positions.delete(positions.keys().next().value);
@@ -88,22 +90,28 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (!msg) return;
 
   if (msg.type === 'variation-stop' || msg.type === 'variation-run') {
-    const old = branches.get(msg.tabId);
+    const lane = sessionsFor(msg);
+    const old = lane.get(msg.tabId);
     if (old && (old.id === msg.id || msg.type === 'variation-run')) {
       old.cancelled = true;
       old.pool?.stopAll();
+      if (old.id === msg.id && msg.type === 'variation-stop') lane.delete(msg.tabId);
     }
     if (msg.type === 'variation-stop') return;
-    const session = { id: msg.id, cancelled: false };
-    branches.set(msg.tabId, session);
+    const session = { id: msg.id, cancelled: false, continuation: !!msg.continuation };
+    lane.set(msg.tabId, session);
     const runJob = msg.continuation ? runContinuation : runVariation;
     runJob(msg, session).catch((err) => {
       if (session.cancelled) return;
       console.error('[AdiNalysis] variation', err);
-      send({ type: 'variation-error', id: msg.id, tabId: msg.tabId,
-        continuation: msg.continuation });
+      send({
+        type: 'variation-error',
+        id: msg.id,
+        tabId: msg.tabId,
+        continuation: !!msg.continuation,
+      });
     }).finally(() => {
-      if (branches.get(msg.tabId) === session) branches.delete(msg.tabId);
+      if (lane.get(msg.tabId) === session) lane.delete(msg.tabId);
     });
     return;
   }
@@ -152,7 +160,7 @@ function start(msg) {
     });
 }
 
-async function run({ tabId, pgn, depth = 17 }, session) {
+async function run({ tabId, pgn, depth = 17, payload }, session) {
   if (!pgn) {
     send({ type: 'analysis-error', tabId, pgn, message: 'No PGN' });
     return;
@@ -182,6 +190,7 @@ async function run({ tabId, pgn, depth = 17 }, session) {
     type: 'analysis-done',
     tabId,
     pgn,
+    payload,
     marks,
     evals,
     labels: CLASSES,

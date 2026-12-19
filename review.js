@@ -40,8 +40,12 @@ async function boot() {
 
   let payload = null;
   if (typeof chrome !== 'undefined' && chrome.storage) {
-    const store = await chrome.storage.local.get(key);
-    payload = store[key] || null;
+    try {
+      const store = await chrome.storage.local.get(key);
+      payload = store[key] || null;
+    } catch (err) {
+      console.warn('[AdiNalysis] review storage unavailable', err);
+    }
   }
   if (!payload) {
     $('#loader-sub').textContent = 'No game found. Open a review from chess.com.';

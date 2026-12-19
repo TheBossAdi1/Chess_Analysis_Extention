@@ -1,6 +1,6 @@
 // Service worker: owns the offscreen engine document and relays its messages
 // back to the tab that requested the analysis.
-const WEEK = 7 * 24 * 3600 * 1000;
+import { ensureSchema, maintainStorage, buildGameSummary, saveGameSummary, saveGameCache } from './storage.js';
 
 let creating = null;
 
@@ -41,37 +41,63 @@ async function toOffscreen(msg, tries = 10, stillNeeded = () => true) {
   return false;
 }
 
-// A newer cursor can arrive while the offscreen document is starting.
-const latest = new Map();
+// Separate cancellation tracking per tab so variation searches and on-demand
+// continuation searches never cancel each other while starting or running.
+const latestVariation = new Map();
+const latestContinuation = new Map();
+const laneFor = (msg) => (msg?.continuation ? latestContinuation : latestVariation);
+
+// Single writer across tabs: serialize migration, expiry, quota eviction and
+// the history read/modify/write so concurrent reviews cannot lose summaries.
+let storageTail = Promise.resolve();
+function storageJob(job) {
+  const task = storageTail.then(job);
+  storageTail = task.catch(() => {});
+  return task;
+}
+
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (!msg) return;
 
   if (msg.type === 'variation' || msg.type === 'variation-cancel') {
     const tabId = sender.tab?.id;
     if (tabId == null) return;
+    const lane = laneFor(msg);
     if (msg.type === 'variation-cancel') {
-      if (latest.get(tabId) === msg.id) latest.delete(tabId);
-      chrome.runtime.sendMessage({ type: 'variation-stop', tabId, id: msg.id }).catch(() => {});
+      if (lane.get(tabId) === msg.id) lane.delete(tabId);
+      chrome.runtime.sendMessage({
+        type: 'variation-stop',
+        tabId,
+        id: msg.id,
+        continuation: !!msg.continuation,
+      }).catch(() => {});
       return;
     }
-    latest.set(tabId, msg.id);
+    lane.set(tabId, msg.id);
     (async () => {
       await ensureOffscreen();
-      if (latest.get(tabId) !== msg.id) return;
-      const sent = await toOffscreen({ ...msg, type: 'variation-run', tabId }, 10,
-        () => latest.get(tabId) === msg.id);
+      if (lane.get(tabId) !== msg.id) return;
+      const sent = await toOffscreen(
+        { ...msg, type: 'variation-run', tabId, continuation: !!msg.continuation },
+        10,
+        () => lane.get(tabId) === msg.id
+      );
       if (!sent) throw new Error('Stockfish unavailable');
     })().catch(() => {
-      if (latest.get(tabId) !== msg.id) return;
-      latest.delete(tabId);
-      chrome.tabs.sendMessage(tabId, { type: 'variation-error', id: msg.id,
-        continuation: msg.continuation }).catch(() => {});
+      if (lane.get(tabId) !== msg.id) return;
+      lane.delete(tabId);
+      chrome.tabs.sendMessage(tabId, {
+        type: 'variation-error',
+        id: msg.id,
+        continuation: !!msg.continuation,
+      }).catch(() => {});
     });
     return;
   }
   if (msg.type === 'variation-done' || msg.type === 'variation-error') {
     if (sender.tab || msg.tabId == null) return;
-    if (latest.get(msg.tabId) === msg.id) latest.delete(msg.tabId);
+    const lane = laneFor(msg);
+    if (lane.get(msg.tabId) === msg.id) lane.delete(msg.tabId);
     chrome.tabs.sendMessage(msg.tabId, msg).catch(() => {});
     return;
   }
@@ -82,7 +108,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     if (tabId == null) return;
     (async () => {
       await ensureOffscreen();
-      await toOffscreen({ type: 'analyze-run', tabId, pgn: msg.pgn, depth: msg.depth || 17 });
+      await toOffscreen({ type: 'analyze-run', tabId, pgn: msg.pgn, depth: msg.depth || 17, payload: msg.payload });
     })().catch((err) => console.error('[AdiNalysis]', err));
     return;
   }
@@ -101,8 +127,27 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
 
   // From the offscreen document: relay to the tab.
   if (msg.type === 'analysis-progress' || msg.type === 'analysis-done' || msg.type === 'analysis-error') {
-    if (msg.tabId == null) return;
-    chrome.tabs.sendMessage(msg.tabId, msg).catch(() => {});
+    if (sender.tab || msg.tabId == null) return;
+    const { payload, ...report } = msg;
+    const relay = () => chrome.tabs.sendMessage(report.tabId, report).catch(() => {});
+    if (msg.type !== 'analysis-done' || !payload?.id || payload.pgn !== msg.pgn) {
+      relay();
+      return;
+    }
+    storageJob(async () => {
+      if (!(await ensureSchema()).ok) throw Error('schema migration pending');
+      const { marks, evals, accuracy, result, depth, engine } = msg;
+      const analysis = { marks, evals, accuracy, result, depth, engine, ts: Date.now() };
+      const summary = buildGameSummary(payload, analysis);
+      if (!summary) throw Error('invalid review');
+      // Prioritize the small durable record over the replaceable engine cache.
+      const saved = await saveGameSummary(summary);
+      // If history cannot grow for any reason, leave the review usable in
+      // memory without evicting other games for a non-durable write.
+      if (!saved.ok) throw Error(saved.error);
+      const cached = await saveGameCache(payload.id, { ...payload, analysis });
+      if (!cached.ok) throw Error(cached.error);
+    }).catch(err => console.warn('[AdiNalysis] review storage unavailable', err)).then(relay);
     return;
   }
 
@@ -115,13 +160,10 @@ chrome.action.onClicked.addListener(async (tab) => {
   chrome.tabs.sendMessage(tab.id, { type: 'focus-panel' }).catch(() => {});
 });
 
-// Drop games older than a week so storage doesn't grow forever.
-async function cleanup() {
-  const all = await chrome.storage.local.get(null);
-  const stale = Object.keys(all).filter(
-    (k) => k.startsWith('game_') && (!all[k].ts || Date.now() - all[k].ts > WEEK)
-  );
-  if (stale.length) await chrome.storage.local.remove(stale);
+// Migrate pre-v0.11.2 caches to persistent compact summaries first, then drop
+// ephemeral `game_*` caches older than a week without touching persistent data.
+function cleanup() {
+  storageJob(() => maintainStorage()).catch(err => console.warn('[AdiNalysis] storage cleanup failed', err));
 }
 
 chrome.runtime.onStartup.addListener(cleanup);

@@ -86,9 +86,11 @@ function keepTail(win, side) {
 /* -------------------------------------------------------------- analysis --- */
 
 function analyzeAll(ctx) {
+  const own = ownHanging(ctx);
+  const opp = oppHanging(ctx);
   const tactical = {
-    own: ownHanging(ctx),
-    opp: oppHanging(ctx),
+    own,
+    opp,
     capture: captureGain(ctx),
     fork: detectFork(ctx),
     oppFork: detectOppFork(ctx),
@@ -98,7 +100,7 @@ function analyzeAll(ctx) {
     doubleCheck: detectDoubleCheck(ctx),
     check: detectCheck(ctx),
     backRank: detectBackRank(ctx),
-    trapped: detectTrapped(ctx),
+    trapped: detectTrapped(ctx, own, opp),
     overloaded: detectOverloaded(ctx),
     removal: detectRemovalOfDefender(ctx),
     deflection: detectDeflection(ctx),
@@ -113,7 +115,7 @@ function analyzeAll(ctx) {
     reply: replyInfo(ctx),
     pvMaterial: pvMaterial(ctx),
   };
-  const positional = P.positionalFacts(ctx);
+  const positional = P.positionalFacts(ctx, tactical.capture);
   return { tactical, positional };
 }
 
@@ -392,7 +394,7 @@ function negativeClauses(ctx, A, { bestSan = null } = {}) {
 
   if (hangingByReply) {
     const h = hangingByReply;
-    const defended = new Chess(ctx.afterFen).attackers(h.square, ctx.color).length > 0;
+    const defended = T.ctxBoard(ctx, 'after').attackers(h.square, ctx.color).length > 0;
     const lead = h.fresh ? 'leaves' : 'does not address';
     add(93, 'Hanging piece',
       `${lead} the ${pieceWithSquare(h.type, h.square)} ${defended ? 'insufficiently defended' : 'undefended'} and ${opp} wins it with ${t.reply.san}`,
@@ -569,7 +571,7 @@ function buildAlt(ctx, before, fallbackTag = null) {
       ? before.lines.map((l) => ({ ...l, pv: (l.pv || []).slice(1) }))
       : undefined,
   };
-  const altCtx = buildContext(ctx.fen, best, before, synthetic, null);
+  const altCtx = buildContext(ctx.fen, best, before, synthetic, null, T.ctxBoard(ctx, 'before'));
   if (!altCtx) return null;
   const altA = analyzeAll(altCtx);
   const altClauses = positiveClauses(altCtx, altA);
@@ -633,6 +635,31 @@ function goalFromAlt(alt) {
 
 /* --------------------------------------------------------------- public --- */
 
+/**
+ * @typedef {Object} ExplanationAlt
+ * @property {string} san
+ * @property {string} uci
+ * @property {string} text
+ * @property {string[]} tags
+ * @property {'tactical'|'positional'|'evaluation'} basis
+ */
+
+/**
+ * @typedef {Object} MoveExplanation
+ * @property {string} cls
+ * @property {string} text
+ * @property {ExplanationAlt|null} alt
+ * @property {string[]} tags
+ * @property {'tactical'|'positional'|'evaluation'} basis
+ * @property {{ positives: string[], negatives: string[] }} facts
+ */
+
+/**
+ * Build a deterministic, local explanation for a graded chess move from real
+ * board geometry, legal continuations, and cached Stockfish evaluation packs.
+ * @param {{ fen: string, uci?: string, mark: Object, before?: Object|null, after?: Object|null, prevMark?: Object|null, move?: Object }} input
+ * @returns {MoveExplanation|null}
+ */
 export function explainMove(input) {
   const { fen, uci, mark, before = null, after = null, prevMark = null, move: given } = input || {};
   if (!fen || !mark) return null;
@@ -743,7 +770,7 @@ export function explainMove(input) {
   } else if (cls === 'forced') {
     // The classifier's `forced` means the resulting position has exactly one
     // legal move for the opponent: the played move forces a unique reply.
-    const replies = new Chess(ctx.afterFen).moves({ verbose: true });
+    const replies = T.ctxBoard(ctx, 'after').moves({ verbose: true });
     const replySan = replies.length === 1 ? replies[0].san : null;
     basis = posAll.length ? (posAll[0].rank >= 50 ? 'tactical' : 'positional') : 'evaluation';
     tags = tagify([{ tag: 'Forced reply' }, ...posAll]);

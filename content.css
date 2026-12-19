@@ -16,8 +16,10 @@
   color: #bfbebd !important;
   box-shadow: none !important;
 }
-#ccr-fallback { background: #232220; flex: none; width: 100%; }
+#ccr-fallback { background: #232220; flex: none; width: 100%; direction: ltr; unicode-bidi: isolate; }
 #ccr-tab, #ccr-fallback > button {
+  direction: ltr;
+  unicode-bidi: isolate;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -56,6 +58,8 @@
   container-type: inline-size;
   background: #282725;
   color: #fff;
+  direction: ltr;
+  unicode-bidi: isolate;
   text-align: left;
   font: 700 16px/1.3 "Open Sans", system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
@@ -228,6 +232,22 @@
 }
 #ccr-sum .ccr-inspect { background: #333230; border-radius: 6px; padding: 12px; }
 #ccr-sum .ccr-inspect-top, #ccr-sum .ccr-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+#ccr-sum .ccr-inspect-move,
+#ccr-sum .ccr-inspect-cls,
+#ccr-sum .ccr-inspect-meta,
+#ccr-sum .ccr-inspect-sub,
+#ccr-sum .ccr-explain-text,
+#ccr-sum .ccr-explain-alt,
+#ccr-sum .ccr-explain-detail,
+#ccr-sum .ccr-line-eval,
+#ccr-sum .ccr-line-san,
+#ccr-sum .ccr-play-eval,
+#ccr-sum .ccr-tok,
+#ccr-sum .ccr-evaltxt b,
+#ccr-sum .ccr-tip {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
 #ccr-sum .ccr-inspect-cls { padding: 2px 6px; border-radius: 4px; color: #282725; }
 #ccr-sum .ccr-inspect-meta { margin-left: auto; font-size: .88em; color: #ddd; }
 #ccr-sum .ccr-inspect-sub, #ccr-sum .ccr-sub { margin-top: 5px; font-size: .91em; font-weight: 500; color: #ccc; }
@@ -258,7 +278,11 @@
   font: inherit; font-size: .84em; line-height: 1.25;
   border-radius: 5px; padding: 6px 9px; cursor: pointer;
 }
-#ccr-sum .ccr-act:hover { background: #ffffff10; color: #fff; }
+#ccr-sum .ccr-act:hover:not(:disabled) { background: #ffffff10; color: #fff; }
+#ccr-sum .ccr-act:disabled { opacity: .45; border-color: #666; color: #bfbebd; cursor: default; }
+#ccr-sum .ccr-static-lines { margin-top: 8px; color: #ccc; font-size: .86em; }
+#ccr-sum .ccr-static-lines summary { cursor: pointer; color: #a7d57a; }
+#ccr-sum .ccr-static-lines p { margin: 5px 0; line-height: 1.4; }
 #ccr-sum .ccr-play { margin-top: 9px; padding-top: 9px; border-top: 1px solid #454441; display: grid; gap: 8px; }
 #ccr-sum .ccr-play-head { display: flex; align-items: baseline; gap: 8px; font-size: .9em; }
 #ccr-sum .ccr-play-title { font-weight: 700; color: #fff; }
@@ -342,6 +366,7 @@
 #ccr-board-layer {
   position: fixed; left: 0; top: 0; z-index: 99999;
   pointer-events: none; overflow: visible;
+  direction: ltr; unicode-bidi: isolate;
 }
 #ccr-board-layer .ccr-badge {
   position: absolute;

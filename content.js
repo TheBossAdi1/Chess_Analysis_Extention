@@ -78,29 +78,45 @@
     return parts.join(' ');
   }
 
-  // On /analysis there is no game id in the URL, so derive a stable one from
-  // the PGN. It has to survive a page reload or the cached report is orphaned.
-  function stableId(s) {
+  // Storage module helper (loaded lazily from web_accessible_resources).
+  let storageModule = null;
+  let storagePromise = null;
+  function loadStorage() {
+    if (storageModule) return Promise.resolve(storageModule);
+    if (!alive()) return Promise.resolve(null);
+    if (!storagePromise) {
+      storagePromise = import(chrome.runtime.getURL('storage.js'))
+        .then((m) => { storageModule = m; return m; })
+        .catch((err) => {
+          console.warn('[AdiNalysis] storage module unavailable', err);
+          storagePromise = null;
+          return null;
+        });
+    }
+    return storagePromise;
+  }
+
+  function hashPgn(s) {
     let h = 5381;
-    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+    const text = String(s || '');
+    for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
     return 'pgn_' + h.toString(36);
   }
 
-  // On /analysis the board may add recursive variations to the exported PGN.
-  // Keep the original cache key as long as its played line is unchanged.
-  function playedLine(pgn) {
-    let depth = 0;
-    let main = '';
-    for (const char of pgn.replace(/\{[^}]*\}|;[^\n]*/g, ' ')) {
-      if (char === '(') depth++;
-      else if (char === ')') depth = Math.max(0, depth - 1);
-      else if (!depth) main += char;
-    }
-    return main.replace(/\s+/g, ' ').trim();
+  // On /analysis there is no game id in the URL, so derive a stable one from
+  // the played mainline so variations never orphan the cached report.
+  function stableId(pgn) {
+    if (storageModule) return storageModule.stableId(pgn);
+    return hashPgn(pgn);
   }
 
-  async function collect() {
-    const cur = gameId();
+  // Pre-v0.11.2 /analysis cache key (raw PGN hash) for backward compatibility.
+  function legacyStableId(pgn) {
+    if (storageModule) return storageModule.legacyStableId(pgn);
+    return hashPgn(pgn);
+  }
+
+  async function collect(cur, fromBoard) {
     const out = {
       id: cur ? cur.id : 'local_' + Date.now(),
       url: location.href,
@@ -122,7 +138,6 @@
       }
     }
 
-    const fromBoard = await boardPgn();
     if (fromBoard) {
       if (!out.pgn && fromBoard.pgn) out.pgn = fromBoard.pgn;
       if (!out.bottomColor) out.bottomColor = fromBoard.flipped ? 'b' : 'w';
@@ -133,7 +148,10 @@
       if (sans.length) out.pgn = toPgn(sans);
     }
     if (!out.moveTimestamps) out.moveTimestamps = scrapeTimes();
-    if (!cur && out.pgn) out.id = stableId(out.pgn);
+    if (!cur && out.pgn) {
+      out.id = stableId(out.pgn);
+      out.legacyId = legacyStableId(out.pgn);
+    }
     return out;
   }
 
@@ -434,6 +452,7 @@
     button.innerHTML = `${chartIcon}<span>AdiNalysis</span>`;
     const panel = document.createElement('section');
     panel.id = 'ccr-sum';
+    panel.setAttribute('dir', 'ltr');
     panel.setAttribute('role', 'tabpanel');
     panel.setAttribute('aria-labelledby', 'ccr-tab');
     panel.tabIndex = 0;
@@ -538,6 +557,14 @@
   // Keep the transport and SAN buttons mounted across plies, so a timer
   // tick doesn't steal focus or replace a button between pointer-down/up.
   const playbackMarkup = new WeakMap();
+  const inspectorInputs = new WeakMap();
+  const graphInputs = new WeakMap();
+  function unchanged(inputs, element, next) {
+    const prior = inputs.get(element);
+    if (prior?.length === next.length && prior.every((value, i) => value === next[i])) return true;
+    inputs.set(element, next);
+    return false;
+  }
   function paintPlayback(box, html) {
     if (playbackMarkup.get(box) === html && box.firstElementChild?.matches('.ccr-play')) return;
     const template = document.createElement('template');
@@ -618,12 +645,14 @@
       return;
     }
     renderBody(el);
-    decorate();
-    syncCur(el);
+    // Query the move list once per paint pass instead of three times.
+    const nodes = moveNodes();
+    decorate(nodes);
+    syncCur(el, nodes);
     if (reviewOpen) drawGraph(el);
     updateEvalBar(el);
     updateInspector(el);
-    markCur(el);
+    markCur(el, nodes);
     paintDebug(el);
   }
 
@@ -889,9 +918,8 @@
     return state.marks[index]?.san === nodeSan(node) ? index : -1;
   }
 
-  function decorate() {
+  function decorate(nodes = moveNodes()) {
     if (!state.marks || !state.labels) return;
-    const nodes = moveNodes();
     if (!nodes.length) return;
 
     nodes.forEach((node, order) => {
@@ -1232,11 +1260,13 @@
 
     if (playback) {
       box.hidden = false;
+      inspectorInputs.delete(box);
       paintPlayback(box, playbackHtml());
       return;
     }
     if (checking || (branch && !branch.mark)) {
       if (branch) box.hidden = false;
+      inspectorInputs.delete(box);
       setText(box, branch ? (branch.error || 'Analyzing variation…') : '');
       return;
     }
@@ -1245,8 +1275,16 @@
     box.hidden = false;
     const ply = branch?.ply ?? state.cur;
     const move = cursorMark();
+    const curEv = cursorEval();
+    const before = evalBeforeCursor();
+    // Skip rebuilding explanation strings and DOM markup when nothing changed.
+    const inspectSig = [
+      state.key, state.marks, state.labels, tree, branch, move, before, curEv,
+      ply, tracking, explainModule, contModule, playbackUnavailable,
+      flashNote, state.times, lineCache.get(`${state.depth}:3:${tree?.current?.fen}`),
+    ];
+    if (unchanged(inspectorInputs, box, inspectSig)) return;
     const label = move && state.labels && state.labels[move.cls];
-    const before = branch ? branch.before : state.evals?.[ply > 0 ? ply - 1 : 0];
 
     const playedUci = move ? String(move.uci || ((move.from || '') + (move.to || ''))) : '';
     const sameMove = (uci) => !!uci && playedUci === uci;
@@ -1292,7 +1330,7 @@
       explanationHtml(explanation, before, cursorEval(), buttons.best) +
       (sub ? `<div class="ccr-inspect-sub" title="${esc(full)}">${esc(sub)}</div>` : '') +
       (flashNote ? `<div class="ccr-flash">${esc(flashNote.text)}</div>` : '') +
-      (actions ? `<div class="ccr-actions">${actions}</div>` : '');
+      (actions ? `<div class="ccr-actions">${actions}</div>` : '') + buttons.fallback;
     setHtml(box, html);
   }
 
@@ -1350,7 +1388,7 @@
       : p.stage === 'ended' ? 'end of line'
       : p.paused ? 'paused' : 'playing';
     const mark = cursorMark();
-    const before = branch ? branch.before : state.evals?.[state.cur - 1];
+    const before = evalBeforeCursor();
     const explanation = mark ? explanationForCurrent(branch?.ply ?? state.cur, mark, before, cursorEval()) : null;
     const kind = { best: 'Best line before the move', consequence: 'Consequence after the move', here: 'From this position' }[p.kind];
     return '<div class="ccr-play">' +
@@ -1374,6 +1412,8 @@
     const w = cv.clientWidth || 300;
     const h = cv.clientHeight || 88;
     const dpr = window.devicePixelRatio || 1;
+    if (unchanged(graphInputs, cv, [evals, state.marks, state.labels, state.cur,
+      !!branch || checking, w, h, dpr])) return;
 
     // Resizing a canvas clears it, so only do it when the size actually moved.
     const pw = Math.round(w * dpr);
@@ -1510,8 +1550,7 @@
     });
   }
 
-  function markCur(el) {
-    const nodes = moveNodes();
+  function markCur(el, nodes = moveNodes()) {
     nodes.forEach((node, order) => {
       const on = !checking && (branch ? variationNodes.get(node) === branch :
         state.cur > 0 && originalIndex(node, order) === state.cur - 1);
@@ -1566,9 +1605,8 @@
     return null;
   }
 
-  function syncCur(el) {
+  function syncCur(el, nodes = moveNodes()) {
     if (!el || !state.marks || tracking) return;
-    const nodes = moveNodes();
     const selected = selectedNode(nodes);
     if (!selected) return;
     const ply = originalIndex(selected, nodes.indexOf(selected)) + 1;
@@ -1629,6 +1667,7 @@
   let playbackIntent = null;   // waiting for the board to reach the start position
   let intentTimer = null;
   let flashNote = null;        // transient inspector message {text, timer}
+  let playbackUnavailable = false;
   let contReq = null;          // one pending offscreen continuation request
   let boardSeq = 0;
   let nativeFen = null;
@@ -1639,6 +1678,7 @@
 
   const cursorMark = () => checking ? null : branch ? branch.mark : state.marks?.[state.cur - 1];
   const cursorEval = () => checking ? null : branch ? branch.evaluation : state.evals?.[state.cur];
+  const evalBeforeCursor = () => branch ? branch.before : state.evals?.[Math.max(0, state.cur - 1)];
 
   function cancelBranch() {
     if (!request) return;
@@ -1653,6 +1693,7 @@
     exitPlayback('silent');
     clearTimeout(flashNote?.timer);
     flashNote = null;
+    playbackUnavailable = false;
     cancelBranch();
     clearInterval(probeTimer);
     probeId++;
@@ -1716,6 +1757,7 @@
       invalidatePosition();
       return;
     }
+    if (watchedBoard && watchedBoard !== board) playbackUnavailable = false;
     watchedBoard = board;
     window.postMessage({ source: TAG, type: 'get-position', id: ++probeId }, location.origin);
   }
@@ -1823,15 +1865,28 @@
 
   function continuationButtons() {
     const act = continuationActions();
+    const disabled = playbackUnavailable ? ' disabled aria-disabled="true"' : '';
+    const na = ' (native board playback unavailable on this page)';
     const btn = (kind, label, title) =>
-      `<button type="button" class="ccr-act" data-kind="${kind}" title="${esc(title)}">▶ ${esc(label)}</button>`;
+      `<button type="button" class="ccr-act" data-kind="${kind}"${disabled} title="${esc(title + (playbackUnavailable ? na : ''))}">▶ ${esc(label)}</button>`;
     const best = act?.best?.lines[0]?.rank === 1
       ? btn('best', 'Show best line', 'Play the engine’s recommendation from before this move') : '';
     const other = act?.consequence?.lines[0]?.rank === 1
       ? btn('consequence', 'Show consequence', 'Play the opponent’s strongest response to this move')
       : act?.here?.lines[0]?.rank === 1
         ? btn('here', 'Show best continuation', 'Play the engine’s best continuation from this position') : '';
-    return { best, other };
+    const groups = playbackUnavailable ? [
+      ['Before the move', act?.best],
+      [act?.consequence ? 'Consequence' : 'From this position', act?.consequence || act?.here],
+    ].filter(([, entry]) => entry?.lines.length) : [];
+    const fallback = groups.length ? `<details class="ccr-static-lines"><summary>Read engine lines (board playback unavailable)</summary>${
+      groups.map(([label, entry]) => `<p><b>${label}</b></p>${entry.lines.map(line => {
+        const san = contModule.formatTokens(entry.origin.fen, line.moves).map(t =>
+          (t.white || t.i === 0 ? `${t.label} ` : '') + t.san).join(' ');
+        return `<p><b>#${line.rank} ${esc(line.text || '')}</b> · ${esc(san)}</p>`;
+      }).join('')}`).join('')
+    }</details>` : '';
+    return { best, other, fallback };
   }
 
   function flashInspect(text) {
@@ -2352,9 +2407,12 @@
     const caps = await probeCapabilities();
     if (!reviewOpen || activeTree !== tree || tree.current !== original || checking || playback || playbackIntent) return;
     if (!caps || !caps.move) {
-      flashInspect('Native board playback is unavailable on this page — the board does not expose a move API.');
+      playbackUnavailable = !!caps; // A transient timeout can be retried.
+      if (playbackUnavailable) paint();
+      else flashInspect('The board did not respond to the playback check. Try again.');
       return;
     }
+    playbackUnavailable = false;
     const act = continuationActions();
     const sel = act && Object.hasOwn(act, kind) ? act[kind] : null;
     if (!sel?.lines?.length) {
@@ -2508,15 +2566,22 @@
   /* ------------------------------------------------------------- analysis --- */
 
   // A finished game never changes, so a cached report is always valid.
-  async function cachedAnalysis(id) {
+  // Checks both the stable mainline key and pre-v0.11.2 raw-PGN fallback key.
+  async function cachedAnalysis(id, fallbackId, pgn) {
+    const store = await loadStorage();
+    if (store) return store.loadGameCache(id, undefined, fallbackId, pgn);
     try {
-      const key = 'game_' + id;
-      const store = await chrome.storage.local.get(key);
-      const a = store[key] && store[key].analysis;
-      // Older rulesets (SF19, then the SF17 hybrid) are stale: their evals
-      // and classes don't match the current WintrChess-exact grading.
-      if (!a || a.engine !== 'sf17-wintr5' || !Array.isArray(a.marks) || !Array.isArray(a.evals)) return null;
-      return a.marks.length ? a : null;
+      const keys = ['game_' + id];
+      if (fallbackId && fallbackId !== id) keys.push('game_' + fallbackId);
+      const raw = await chrome.storage.local.get(keys);
+      for (const key of keys) {
+        const a = raw[key] && raw[key].analysis;
+        if (raw[key]?.pgn === pgn && a && a.engine === 'sf17-wintr5' &&
+            Array.isArray(a.marks) && a.marks.length && a.evals?.length === a.marks.length + 1) {
+          return a;
+        }
+      }
+      return null;
     } catch (_) {
       return null;
     }
@@ -2536,7 +2601,7 @@
     state.error = null;
     paint();
 
-    const cached = await cachedAnalysis(payload.id);
+    const cached = await cachedAnalysis(payload.id, payload.legacyId || null, payload.pgn);
     if (state.key !== myKey) return;   // user switched games mid-start
     if (cached) {
       state.status = 'done';
@@ -2551,15 +2616,11 @@
       return;
     }
 
-    try {
-      await chrome.storage.local.set({ ['game_' + payload.id]: { ...payload, ts: Date.now() } });
-    } catch (_) { /* storage full */ }
-
     if (state.key !== myKey) return;
     if (!alive()) return;
     state.pendingPgn = payload.pgn;
     try {
-      chrome.runtime.sendMessage({ type: 'analyze', pgn: payload.pgn, depth: 17 }).catch(() => {});
+      chrome.runtime.sendMessage({ type: 'analyze', pgn: payload.pgn, depth: 17, payload }).catch(() => {});
     } catch (_) { /* extension reloaded */ }
   }
 
@@ -2605,28 +2666,6 @@
       startTracking();
       paint();
 
-      // Cache the result so a reload shows the report without re-running
-      // Stockfish for the same game.
-      if (state.payload) {
-        const key = 'game_' + state.payload.id;
-        try {
-          chrome.storage.local.set({
-            [key]: {
-              ...state.payload,
-              analysis: {
-                marks: msg.marks,
-                evals: msg.evals,
-                accuracy: msg.accuracy,
-                result: msg.result,
-                depth: msg.depth || 17,
-                engine: msg.engine || 'sf17-wintr5',
-                ts: Date.now(),
-              },
-              ts: Date.now(),
-            },
-          });
-        } catch (_) { /* storage full or extension reloaded */ }
-      }
     } else if (msg.type === 'analysis-error') {
       state.status = 'error';
       state.error = msg.message;
@@ -2661,6 +2700,7 @@
     state.evals = null;
     state.accuracy = null;
     state.times = null;
+    state.depth = 17;
     state.cur = 0;
     state.error = null;
     state.pendingPgn = null;
@@ -2703,18 +2743,18 @@
       }
       nullTicks = 0;
 
+      const url = location.href;
       const cur = gameId();
-      let key = cur ? 'id:' + cur.id : 'pgn:' + stableId(pgn);
-      if (!cur && state.key?.startsWith('pgn:') && state.payload && key !== state.key &&
-          location.pathname === new URL(state.payload.url).pathname &&
-          playedLine(pgn) === playedLine(state.payload.pgn)) key = state.key;
 
       // chess.com is a SPA: another game reuses the tab. Stop the old
       // analysis and wipe its UI before anything else happens.
-      if (!isFinished(pgn)) {
+      if (!isFinished(pgn) || location.pathname.startsWith('/play')) {
         if (state.key) { state.key = null; clearReview(); }
         return;
       }
+      if (!cur) await loadStorage();
+      if (location.href !== url) return;
+      const key = cur ? `id:${cur.type || ''}:${cur.id}` : 'pgn:' + stableId(pgn);
       if (state.key !== key) {
         state.key = key;
         clearReview();
@@ -2729,10 +2769,12 @@
         return;           // waiting / analyzing: leave it alone
       }
 
-      const payload = await collect();
+      const payload = await collect(cur, fromBoard);
       if (!isFinished(payload.pgn)) return;
-      if (state.key !== key) return;   // navigated away while collecting
-      start(payload);
+      if (state.key !== key || location.href !== url) return;
+      await start(payload);
+    } catch (err) {
+      if (alive()) console.warn('[AdiNalysis] review setup failed', err);
     } finally {
       busy = false;
     }

@@ -88,13 +88,47 @@ export function mateFor(evaluation, color) {
   return evaluation.mate > 0 ? color === 'w' : color === 'b';
 }
 
-export function buildContext(fen, moveOrUci, before = null, after = null, prevMove = null) {
+/**
+ * Return a read-only Chess instance for `fen`, reusing `shared` when supplied.
+ * Callers must NEVER mutate the returned instance.
+ * @param {string} fen
+ * @param {Chess|null|undefined} shared
+ * @returns {Chess}
+ */
+export function readBoard(fen, shared) {
+  return shared || new Chess(fen);
+}
+
+const contextBoards = new WeakMap();
+
+/**
+ * Return the read-only pre-move (`'before'`) or post-move (`'after'`) Chess
+ * instance cached on `ctx`, lazily constructing one for plain contexts.
+ * @param {Object} ctx
+ * @param {'before'|'after'} which
+ * @returns {Chess}
+ */
+export function ctxBoard(ctx, which) {
+  const before = which === 'before';
+  const own = before ? ctx.beforeChess : ctx.afterChess;
+  if (own) return own;
+  // Plain or frozen caller-owned contexts can also reuse boards.
+  let cached = contextBoards.get(ctx);
+  if (!cached) contextBoards.set(ctx, cached = {});
+  return cached[which] ??= new Chess(before ? ctx.fen : ctx.afterFen);
+}
+
+export function buildContext(fen, moveOrUci, before = null, after = null, prevMove = null, sharedBefore = null) {
   const move = typeof moveOrUci === 'string' ? moveFromUci(fen, moveOrUci) : moveOrUci;
   if (!move) return null;
   const afterFen = move.after;
+  const beforeChess = sharedBefore || new Chess(fen);
+  const afterChess = new Chess(afterFen);
   return {
     fen,
     afterFen,
+    beforeChess,
+    afterChess,
     move,
     before: before || null,
     after: after || null,
@@ -108,8 +142,8 @@ export function buildContext(fen, moveOrUci, before = null, after = null, prevMo
 
 /* ------------------------------------------------------------ material --- */
 
-export function hanging(fen, color, playedMove = null, min = 2) {
-  return hangingPieces(fen, color, min, playedMove).map((h) => ({
+export function hanging(fen, color, playedMove = null, min = 2, sharedChess = null) {
+  return hangingPieces(fen, color, min, playedMove, null, sharedChess).map((h) => ({
     square: h.square,
     type: h.type,
     value: VALUE[h.type],
@@ -124,7 +158,7 @@ export function hanging(fen, color, playedMove = null, min = 2) {
 export function captureGain(ctx) {
   if (!ctx.move.captured) return null;
   const square = capturedSquareOf(ctx.move);
-  const evaluation = evaluateExchange(ctx.fen, square).evaluation;
+  const evaluation = evaluateExchange(ctx.fen, square, null, ctxBoard(ctx, 'before')).evaluation;
   return { square, type: ctx.move.captured, gain: evaluation };
 }
 
@@ -132,9 +166,10 @@ export function captureGain(ctx) {
 // `fresh` restricts to pieces that weren't already hanging before the move
 // (or the piece that just moved).
 export function ownHanging(ctx, min = 2) {
-  const now = hanging(ctx.afterFen, ctx.color, ctx.move, min);
+  const now = hanging(ctx.afterFen, ctx.color, ctx.move, min, ctxBoard(ctx, 'after'));
   const before = new Set(
-    hangingPieces(ctx.fen, ctx.color, min, null).map((h) => `${h.square}:${h.type}`)
+    hangingPieces(ctx.fen, ctx.color, min, null, null, ctxBoard(ctx, 'before'))
+      .map((h) => `${h.square}:${h.type}`)
   );
   return now.map((h) => ({
     ...h,
@@ -144,7 +179,7 @@ export function ownHanging(ctx, min = 2) {
 
 // After the played move: opponent pieces currently en prise to the mover.
 export function oppHanging(ctx, min = 2) {
-  return hanging(ctx.afterFen, ctx.opp, null, min);
+  return hanging(ctx.afterFen, ctx.opp, null, min, ctxBoard(ctx, 'after'));
 }
 
 // First capture by the mover in the engine PV that wins real material.
@@ -178,8 +213,8 @@ export function pvMaterial(ctx, limit = 6) {
 
 // Everything the piece on `square` attacks. Uses chess.js attack maps so
 // pawn direction and sliding blockers are exact.
-export function attacksFrom(fen, square, color) {
-  const chess = new Chess(fen);
+export function attacksFrom(fen, square, color, sharedChess = null) {
+  const chess = readBoard(fen, sharedChess);
   const piece = chess.get(square);
   if (!piece || piece.color !== color) return [];
   const enemy = opposite(color);
@@ -202,11 +237,11 @@ export function attacksFrom(fen, square, color) {
 // won by simply capturing it, and at least one target is actually loose
 // enough to win by SEE. A defended knight "forking" two defended knights
 // is therefore not reported.
-export function forkAt(fen, square, color, pv = []) {
-  const chess = new Chess(fen);
+export function forkAt(fen, square, color, pv = [], sharedChess = null) {
+  const chess = readBoard(fen, sharedChess);
   const piece = chess.get(square);
   if (!piece || piece.color !== color) return null;
-  const targets = attacksFrom(fen, square, color).filter(
+  const targets = attacksFrom(fen, square, color, chess).filter(
     (t) => t.type === 'k' || t.value >= 3
   );
   if (targets.length < 2) return null;
@@ -215,13 +250,13 @@ export function forkAt(fen, square, color, pv = []) {
   if (!others.length) return null;
   if (!king && others.length < 2) return null;
   // If the forker can simply be captured at a profit, the fork doesn't win.
-  const enemyGain = evaluateExchange(fen, square).evaluation;
+  const enemyGain = evaluateExchange(fen, square, null, chess).evaluation;
   if (enemyGain > 0) return null;
   // The forked targets must be worth winning: SEE on at least one target
   // has to be positive for the forking side.
   const scored = others.map((t) => ({
     ...t,
-    gain: evaluateExchange(fen, t.square).evaluation,
+    gain: evaluateExchange(fen, t.square, null, chess).evaluation,
   }));
   scored.sort((a, b) => b.gain - a.gain || b.value - a.value);
   const best = scored[0];
@@ -242,7 +277,7 @@ export function forkAt(fen, square, color, pv = []) {
 }
 
 export function detectFork(ctx) {
-  return forkAt(ctx.afterFen, ctx.move.to, ctx.color, ctx.afterPv || []);
+  return forkAt(ctx.afterFen, ctx.move.to, ctx.color, ctx.afterPv || [], ctxBoard(ctx, 'after'));
 }
 
 // Opponent's best reply in the PV creates a fork against the mover.
@@ -258,8 +293,8 @@ export function detectOppFork(ctx) {
 
 // Pieces of `color` pinned by an enemy slider. `absolute` pins are to the
 // king; relative pins are to a more valuable piece on the same ray.
-export function pinsAgainst(fen, color) {
-  const chess = new Chess(fen);
+export function pinsAgainst(fen, color, sharedChess = null) {
+  const chess = readBoard(fen, sharedChess);
   const enemy = opposite(color);
   const out = [];
   for (const sq of SQUARES) {
@@ -301,8 +336,8 @@ export function pinsAgainst(fen, color) {
 // Sliders of `color` skewering an enemy piece (front, more valuable) to
 // another enemy piece (back, less valuable) on the same ray. A king in
 // front counts as the check component.
-export function skewersBy(fen, color) {
-  const chess = new Chess(fen);
+export function skewersBy(fen, color, sharedChess = null) {
+  const chess = readBoard(fen, sharedChess);
   const enemy = opposite(color);
   const out = [];
   for (const sq of SQUARES) {
@@ -342,12 +377,13 @@ export function skewersBy(fen, color) {
 }
 
 export function detectPin(ctx) {
+  const beforeBoard = ctxBoard(ctx, 'before');
+  const after = ctxBoard(ctx, 'after');
   const before = new Set(
-    pinsAgainst(ctx.fen, ctx.opp).map((p) => `${p.square}:${p.pinner.square}`)
+    pinsAgainst(ctx.fen, ctx.opp, beforeBoard).map((p) => `${p.square}:${p.pinner.square}`)
   );
-  const after = new Chess(ctx.afterFen);
   const pv = ctx.afterPv || [];
-  const now = pinsAgainst(ctx.afterFen, ctx.opp)
+  const now = pinsAgainst(ctx.afterFen, ctx.opp, after)
     .filter((p) => !before.has(`${p.square}:${p.pinner.square}`))
     .map((p) => {
       const pvCapture = pv.some(
@@ -363,10 +399,11 @@ export function detectPin(ctx) {
 
 export function detectSkewer(ctx) {
   const before = new Set(
-    skewersBy(ctx.fen, ctx.color).map((s) => `${s.slider.square}:${s.front.square}:${s.back.square}`)
+    skewersBy(ctx.fen, ctx.color, ctxBoard(ctx, 'before'))
+      .map((s) => `${s.slider.square}:${s.front.square}:${s.back.square}`)
   );
   const pv = ctx.afterPv || [];
-  const now = skewersBy(ctx.afterFen, ctx.color)
+  const now = skewersBy(ctx.afterFen, ctx.color, ctxBoard(ctx, 'after'))
     .filter((s) => !before.has(`${s.slider.square}:${s.front.square}:${s.back.square}`))
     .map((s) => {
       const pvCapture = pv.some(
@@ -388,15 +425,13 @@ export function detectSkewer(ctx) {
 // Removing the moved piece from the pre-move position uncovers an attack
 // that is genuinely open in the post-move position.
 export function detectDiscovered(ctx) {
-  const board = new Chess(ctx.fen);
+  const board = ctxBoard(ctx, 'before');
   if (!board.get(ctx.move.from)) return null;
-  const before = new Chess(ctx.fen);
-  before.remove(ctx.move.from);
-  const after = new Chess(ctx.afterFen);
+  const after = ctxBoard(ctx, 'after');
   const discoveries = [];
   for (const sq of SQUARES) {
     if (sq === ctx.move.from) continue;
-    const slider = before.get(sq);
+    const slider = board.get(sq);
     if (!slider || slider.color !== ctx.color || !SLIDER_DIRS[slider.type]) continue;
     for (const [df, dr] of SLIDER_DIRS[slider.type]) {
       let f = fileOf(sq) + df;
@@ -415,7 +450,7 @@ export function detectDiscovered(ctx) {
       r += dr;
       while (onBoard(f, r)) {
         const tSq = squareOf(f, r);
-        const t = before.get(tSq);
+        const t = board.get(tSq);
         if (t) {
           if (t.color === ctx.opp && (t.type === 'k' || VALUE[t.type] >= 3)) {
             const afterTarget = after.get(tSq);
@@ -440,15 +475,15 @@ export function detectDiscovered(ctx) {
 }
 
 export function detectCheck(ctx) {
-  return new Chess(ctx.afterFen).isCheck();
+  return ctxBoard(ctx, 'after').isCheck();
 }
 
 // Double check = the moved piece gives check and another piece's
 // discovered check opens at the same time. That's the only way legal
 // double check can arise.
 export function detectDoubleCheck(ctx) {
-  if (!detectCheck(ctx)) return null;
-  const after = new Chess(ctx.afterFen);
+  const after = ctxBoard(ctx, 'after');
+  if (!after.isCheck()) return null;
   const kingSq = findKing(after, ctx.opp);
   if (!kingSq) return null;
   if (!after.attackers(kingSq, ctx.color).includes(ctx.move.to)) return null;
@@ -462,8 +497,8 @@ export function detectDoubleCheck(ctx) {
 // Is `color`'s king stuck on its home rank with no flight squares while
 // the enemy still has a rook or queen? A structural fact; the explanation
 // layer only cites it when the PV actually invades the rank.
-export function backRankVulnerability(fen, color) {
-  const chess = new Chess(fen);
+export function backRankVulnerability(fen, color, sharedChess = null) {
+  const chess = readBoard(fen, sharedChess);
   const kingSq = findKing(chess, color);
   if (!kingSq) return null;
   const home = color === 'w' ? 1 : 8;
@@ -505,8 +540,9 @@ export function backRankVulnerability(fen, color) {
 // The played move invades / exploits the opponent's weak back rank, or
 // weakens the mover's own back rank and the PV proves the punishment.
 export function detectBackRank(ctx) {
-  const after = backRankVulnerability(ctx.afterFen, ctx.opp);
-  const givesCheck = new Chess(ctx.afterFen).isCheck();
+  const afterBoard = ctxBoard(ctx, 'after');
+  const after = backRankVulnerability(ctx.afterFen, ctx.opp, afterBoard);
+  const givesCheck = afterBoard.isCheck();
   const invades = ctx.move.piece === 'r' || ctx.move.piece === 'q';
   const onRank = rankOf(ctx.move.to) === (ctx.opp === 'w' ? 1 : 8);
   const pvMate = ctx.afterPv.some((m) =>
@@ -522,8 +558,8 @@ export function detectBackRank(ctx) {
     return { kind: 'attack', mate: Math.abs(ctx.after.mate), check: givesCheck };
   }
 
-  const before = backRankVulnerability(ctx.fen, ctx.color);
-  const own = backRankVulnerability(ctx.afterFen, ctx.color);
+  const before = backRankVulnerability(ctx.fen, ctx.color, ctxBoard(ctx, 'before'));
+  const own = backRankVulnerability(ctx.afterFen, ctx.color, afterBoard);
   const reply = ctx.afterPv && ctx.afterPv[0];
   if (own && own.vulnerable && !(before && before.vulnerable) && reply) {
     const afterReply = new Chess(reply.after);
@@ -544,17 +580,23 @@ export function detectBackRank(ctx) {
 
 /* --------------------------------------------------------- trapped etc --- */
 
-export function trappedPieces(fen, color, min = 2) {
-  return hanging(fen, color, null, min)
-    .filter((h) => isPieceTrapped(fen, h.square))
+export function trappedPieces(fen, color, min = 2, sharedChess = null) {
+  const chess = readBoard(fen, sharedChess);
+  return hanging(fen, color, null, min, chess)
+    .filter((h) => isPieceTrapped(fen, h.square, {}, chess))
     .map((h) => ({ square: h.square, type: h.type, value: h.value }));
 }
 
-export function detectTrapped(ctx) {
-  const own = hanging(ctx.afterFen, ctx.color, ctx.move, 2)
-    .filter((h) => isPieceTrapped(ctx.afterFen, h.square))
+export function detectTrapped(ctx, preOwn = null, preOpp = null) {
+  const afterBoard = ctxBoard(ctx, 'after');
+  const ownList = preOwn || hanging(ctx.afterFen, ctx.color, ctx.move, 2, afterBoard);
+  const oppList = preOpp || hanging(ctx.afterFen, ctx.opp, null, 2, afterBoard);
+  const own = ownList
+    .filter((h) => isPieceTrapped(ctx.afterFen, h.square, {}, afterBoard))
     .map((h) => ({ square: h.square, type: h.type, value: h.value }));
-  const opp = trappedPieces(ctx.afterFen, ctx.opp, 2);
+  const opp = oppList
+    .filter((h) => isPieceTrapped(ctx.afterFen, h.square, {}, afterBoard))
+    .map((h) => ({ square: h.square, type: h.type, value: h.value }));
   if (!own.length && !opp.length) return null;
   return { own, opp };
 }
@@ -563,8 +605,8 @@ export function detectTrapped(ctx) {
 
 // `defenderSq` is the sole defender of one or more of its own pieces worth
 // at least a minor piece.
-export function soleDefended(fen, color, defenderSq) {
-  const chess = new Chess(fen);
+export function soleDefended(fen, color, defenderSq, sharedChess = null) {
+  const chess = readBoard(fen, sharedChess);
   const def = chess.get(defenderSq);
   if (!def || def.color !== color) return [];
   const out = [];
@@ -582,22 +624,43 @@ export function soleDefended(fen, color, defenderSq) {
   return out;
 }
 
-export function overloadedDefenders(fen, color) {
-  const out = [];
+// Single-pass computation of overloaded defenders: parses the FEN once and
+// calls chess.attackers(sq, color) at most once per non-king minor+ piece.
+export function overloadedDefenders(fen, color, sharedChess = null) {
+  const chess = readBoard(fen, sharedChess);
+  const byDefender = new Map();
   for (const sq of SQUARES) {
-    const p = new Chess(fen).get(sq);
-    if (!p || p.color !== color || p.type === 'k') continue;
-    const wards = soleDefended(fen, color, sq);
-    if (wards.length >= 2) out.push({ defender: { square: sq, type: p.type }, wards });
+    const p = chess.get(sq);
+    if (!p || p.color !== color || p.type === 'k' || VALUE[p.type] < 3) continue;
+    const defenders = chess.attackers(sq, color);
+    if (defenders.length !== 1) continue;
+    const defSq = defenders[0];
+    const def = chess.get(defSq);
+    if (!def || def.color !== color || def.type === 'k') continue;
+    let wards = byDefender.get(defSq);
+    if (!wards) {
+      wards = [];
+      byDefender.set(defSq, wards);
+    }
+    wards.push({ square: sq, type: p.type, value: VALUE[p.type] });
+  }
+  const out = [];
+  // Preserve the original square order: explanation selection can use
+  // the first matching defender when several are overloaded.
+  for (const defSq of SQUARES) {
+    const wards = byDefender.get(defSq);
+    if (wards?.length >= 2) {
+      out.push({ defender: { square: defSq, type: chess.get(defSq).type }, wards });
+    }
   }
   return out;
 }
 
 export function detectOverloaded(ctx) {
-  const before = new Chess(ctx.fen);
-  const after = new Chess(ctx.afterFen);
+  const before = ctxBoard(ctx, 'before');
+  const after = ctxBoard(ctx, 'after');
   const reply = ctx.afterPv && ctx.afterPv[0];
-  const opp = overloadedDefenders(ctx.afterFen, ctx.opp)
+  const opp = overloadedDefenders(ctx.afterFen, ctx.opp, after)
     .map((o) => {
       const attacked = o.wards.filter((w) => after.attackers(w.square, ctx.color).length > 0);
       const attackedBefore = o.wards.filter((w) => before.attackers(w.square, ctx.color).length > 0).length;
@@ -606,9 +669,9 @@ export function detectOverloaded(ctx) {
     .filter((o) => (o.attacked.length >= 2 && o.newlyExploited) ||
       (reply && reply.captured && o.wards.some((w) => reply.to === w.square && reply.captured === w.type && o.newlyExploited)));
   const beforeMine = new Set(
-    overloadedDefenders(ctx.fen, ctx.color).map((o) => o.defender.square)
+    overloadedDefenders(ctx.fen, ctx.color, before).map((o) => o.defender.square)
   );
-  const mine = overloadedDefenders(ctx.afterFen, ctx.color)
+  const mine = overloadedDefenders(ctx.afterFen, ctx.color, after)
     .filter((o) => !beforeMine.has(o.defender.square))
     .map((o) => {
       const hits = reply && reply.captured
@@ -628,15 +691,15 @@ export function detectOverloaded(ctx) {
 export function detectRemovalOfDefender(ctx) {
   if (!ctx.move.captured) return null;
   const capturedSq = capturedSquareOf(ctx.move);
-  const wards = soleDefended(ctx.fen, ctx.opp, capturedSq);
+  const wards = soleDefended(ctx.fen, ctx.opp, capturedSq, ctxBoard(ctx, 'before'));
   if (!wards.length) return null;
-  const after = new Chess(ctx.afterFen);
+  const after = ctxBoard(ctx, 'after');
   const hits = wards.filter((w) => {
     const piece = after.get(w.square);
     if (!piece || piece.color !== ctx.opp || piece.type !== w.type) return false;
     if (after.attackers(w.square, ctx.opp).length) return false;
     const attacked = after.attackers(w.square, ctx.color).length > 0;
-    return attacked || evaluateExchange(ctx.afterFen, w.square).evaluation >= 2;
+    return attacked || evaluateExchange(ctx.afterFen, w.square, null, after).evaluation >= 2;
   });
   if (!hits.length) return null;
   const pvCapture = (ctx.afterPv || []).find(
@@ -660,10 +723,10 @@ export function detectDeflection(ctx) {
   if (!reply.from || reply.to === reply.from) return null;
   if (reply.captured && reply.to === next.to) return null;
   if (!next.captured) return null;
-  const wards = soleDefended(ctx.afterFen, ctx.opp, reply.from);
+  const after = ctxBoard(ctx, 'after');
+  const wards = soleDefended(ctx.afterFen, ctx.opp, reply.from, after);
   const target = wards.find((w) => w.square === next.to && w.type === next.captured);
   if (!target) return null;
-  const after = new Chess(ctx.afterFen);
   const check = after.isCheck();
   const attackedDefender = after.attackers(reply.from, ctx.color).includes(ctx.move.to);
   const attackedWard = after.attackers(target.square, ctx.color).length > 0;
@@ -684,7 +747,7 @@ export function detectDecoy(ctx) {
   if (pv.length < 2) return null;
   const [reply, next] = pv;
   if (reply.color !== ctx.opp || next.color !== ctx.color) return null;
-  const own = hanging(ctx.afterFen, ctx.color, ctx.move, 2);
+  const own = hanging(ctx.afterFen, ctx.color, ctx.move, 2, ctxBoard(ctx, 'after'));
   if (!own.length) return null;
   const takenSquare = capturedSquareOf(reply) || reply.to;
   const accepted = !!reply.captured &&
@@ -716,15 +779,15 @@ export function detectZwischenzug(ctx) {
   if (prev && prev.captured && prev.color === ctx.opp) {
     // The capturing piece sits on prev.to; recapturing means taking it there.
     const recaptureSq = prev.to;
-    const before = new Chess(ctx.fen);
+    const before = ctxBoard(ctx, 'before');
     const hadRecapture = before.attackers(recaptureSq, ctx.color).length > 0;
-    if (hadRecapture && ctx.move.to !== recaptureSq && new Chess(ctx.afterFen).isCheck()) {
+    if (hadRecapture && ctx.move.to !== recaptureSq && ctxBoard(ctx, 'after').isCheck()) {
       return { by: 'mover', check: true, san: ctx.move.san, skipped: recaptureSq };
     }
   }
   const reply = ctx.afterPv && ctx.afterPv[0];
   if (ctx.move.captured && reply && reply.color === ctx.opp) {
-    const after = new Chess(ctx.afterFen);
+    const after = ctxBoard(ctx, 'after');
     const canRecapture = after.attackers(ctx.move.to, ctx.opp).length > 0;
     if (canRecapture && reply.to !== ctx.move.to && new Chess(reply.after).isCheck()) {
       return { by: 'opponent', check: true, san: reply.san, skipped: ctx.move.to };
@@ -765,22 +828,22 @@ export function detectSacrifice(ctx) {
 
 export function detectPromotion(ctx) {
   const m = ctx.move;
+  const after = ctxBoard(ctx, 'after');
   if (m.promotion) {
     return {
       kind: 'promotion',
       promoted: m.promotion,
       to: m.to,
       captured: m.captured || null,
-      check: new Chess(ctx.afterFen).isCheck(),
+      check: after.isCheck(),
     };
   }
   const promoRank = ctx.color === 'w' ? 7 : 2;
   if (m.piece !== 'p' || rankOf(m.to) !== promoRank) return null;
   const nextRank = ctx.color === 'w' ? 8 : 1;
   const promoSquare = m.to[0] + nextRank;
-  const after = new Chess(ctx.afterFen);
   if (after.get(promoSquare)) return null;
-  const pawnHanging = hanging(ctx.afterFen, ctx.color, m, 1).some((h) => h.square === m.to);
+  const pawnHanging = hanging(ctx.afterFen, ctx.color, m, 1, after).some((h) => h.square === m.to);
   const pvPromo = (ctx.afterPv || []).some((x) => x.color === ctx.color && x.promotion);
   const win = moverWin(ctx.after, ctx.color);
   if (pvPromo || (!pawnHanging && win != null && win >= 55)) {
@@ -804,7 +867,7 @@ export function isPassedPawn(chess, sq, color) {
 
 export function detectPassedPawn(ctx) {
   if (ctx.move.piece !== 'p') return null;
-  const after = new Chess(ctx.afterFen);
+  const after = ctxBoard(ctx, 'after');
   const sq = ctx.move.to;
   if (!isPassedPawn(after, sq, ctx.color)) return null;
   const rank = rankOf(sq);
@@ -825,7 +888,7 @@ export function detectMate(ctx) {
       return {
         kind: 'mate',
         in: Math.abs(after.mate),
-        checkmateNow: new Chess(ctx.afterFen).isCheckmate(),
+        checkmateNow: ctxBoard(ctx, 'after').isCheckmate(),
       };
     }
     if (mateFor(after, ctx.opp)) {
@@ -844,8 +907,7 @@ export function detectMate(ctx) {
 }
 
 export function detectStalemate(ctx) {
-  const after = new Chess(ctx.afterFen);
-  return after.isStalemate() ? { kind: 'stalemate' } : null;
+  return ctxBoard(ctx, 'after').isStalemate() ? { kind: 'stalemate' } : null;
 }
 
 // Draw by perpetual check: drawish evaluation, engine PV showing at least
